@@ -1,0 +1,14 @@
+Keep an entire conversation, recipe or guide in one image. Start a live capture, choose overlapping screenshots in any order or import a recording of a scrolling page.
+
+• Capture one section at a time with automatic scrolling.
+• Review joins, zoom in and crop with precise handles.
+• Remove up to five sections from the middle of a page.
+• Edit recognized text using on-device OCR.
+• Make a scrolling video and choose the speed and frame.
+• Keep images clean or add your own watermark.
+
+All tools work offline. There are no ads, purchases or account requirements. The app has no Internet permission.
+
+For live capture, the Accessibility Service finds the scrolling area, takes screenshots and scrolls at your request. It uses recent tap, focus and scrolling events and can save visible text and its position privately for editing. Floating controls require overlay permission. Importing existing files needs neither permission.
+
+Protected screens may block capture. The maximum image size depends on available memory.

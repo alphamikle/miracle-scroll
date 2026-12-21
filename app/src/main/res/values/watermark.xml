@@ -1,0 +1,21 @@
+<resources>
+    <string name="wm_off">Off</string>
+    <string name="wm_top">Top</string>
+    <string name="wm_bottom">Bottom</string>
+    <string name="wm_both">Both</string>
+    <string name="wm_both_edges">Top and bottom</string>
+    <string name="wm_free_limit">Up to %1$d fragments per screenshot</string>
+    <string name="wm_place">Placement</string>
+    <string name="wm_linked">Same text and logo</string>
+    <string name="wm_enabled">Show watermark</string>
+    <string name="wm_logo">Change logo</string>
+    <string name="wm_reset">Use app icon</string>
+    <string name="wm_error">Could not load this image. Try another one.</string>
+    <string name="wm_save_error">Could not save watermark settings.</string>
+    <string name="wm_preview">Watermark preview on a sample screenshot</string>
+    <string name="wm_hint">Up to 3 lines. Longer text shrinks, then ends with …</string>
+    <string name="wm_empty">Enter watermark text</string>
+    <string name="wm_shared">Shared watermark</string>
+    <string name="wm_title_top">Top watermark</string>
+    <string name="wm_title_bottom">Bottom watermark</string>
+</resources>

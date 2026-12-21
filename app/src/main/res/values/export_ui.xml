@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_next_fragment">Capture</string>
+    <string name="export_open_failed">This saved image is no longer available.</string>
+    <string name="export_write_failed">Could not write the PNG to Screenshots.</string>
+    <string name="export_share_failed">Could not share the PNG.</string>
+    <string name="export_memory_failed">Not enough memory to export the screenshot.</string>
+    <plurals name="capture_countdown_seconds">
+        <item quantity="one">Capture in %1$d second</item>
+        <item quantity="other">Capture in %1$d seconds</item>
+    </plurals>
+</resources>

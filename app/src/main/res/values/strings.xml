@@ -1,0 +1,95 @@
+<resources>
+    <string name="app_name">Miracle Scroll Community</string>
+    <string name="brand_name">Miracle Scroll</string>
+
+    <!-- Permissions -->
+    <string name="permission_notification">Notification Permission</string>
+    <string name="permission_notification_desc">Required to show the persistent capture button and enable auto-start on boot.\n\nYou can still start capture using the Quick Settings tile (Control Center) or by assigning a Shortcut (e.g., via Button Mapper).</string>
+    <string name="permission_overlay">Overlay Permission</string>
+    <string name="permission_overlay_desc">Required to show floating capture controls above other apps after the first screenshot.</string>
+    <string name="permission_media_projection">Screen Capture Permission</string>
+    <string name="permission_media_projection_desc">Required to capture screen content</string>
+    <string name="permission_accessibility">Accessibility Service</string>
+    <string name="permission_accessibility_desc">Captures and scrolls the screen on request. With your capture consent, it also saves visible text and its position on this device for editing.</string>
+
+
+    <!-- Permission Status -->
+    <string name="status_granted">Granted</string>
+    <string name="status_not_granted">Not Granted</string>
+    <string name="status_enabled">Enabled</string>
+    <string name="status_disabled">Disabled</string>
+
+    <!-- Buttons -->
+    <string name="btn_enable">Enable Service</string>
+    <string name="btn_start_service">Start Screenshot Service</string>
+
+    <!-- Notification -->
+    <string name="notification_channel_name">Screenshot Service</string>
+    <string name="notification_channel_desc">Controls for long screenshot capture</string>
+    <string name="notification_title">Ready to capture</string>
+    <string name="notification_text">Open the page you want, then tap Capture.</string>
+    <string name="notification_action_capture">Capture</string>
+    <string name="notification_action_scroll">Scroll</string>
+
+    <!-- Overlay -->
+    <string name="overlay_scroll_down">Scroll</string>
+    <string name="overlay_save">Save</string>
+    <string name="overlay_share">Share</string>
+    <string name="overlay_edit">Edit</string>
+    <string name="overlay_cancel">Cancel</string>
+    <string name="overlay_ended">Ended</string>
+    <string name="overlay_buy_premium">Community edition</string>
+
+    <!-- Editor -->
+    <string name="editor_title">Image Editor</string>
+    <string name="editor_cancel">Cancel</string>
+    <string name="editor_crop">Crop</string>
+    <string name="editor_draw">Draw</string>
+    <string name="editor_highlight">Highlight</string>
+    <string name="editor_eraser">Eraser</string>
+    <string name="editor_undo">Undo</string>
+    <string name="editor_redo">Redo</string>
+    <string name="editor_apply_crop">Apply Crop</string>
+    <string name="editor_cancel_crop">Back To Editor</string>
+    <string name="editor_brush_size">Brush size</string>
+    <string name="editor_loading">Preparing editor…</string>
+    <string name="editor_export_failed">Failed to export edited screenshot</string>
+    <string name="editor_open_failed">Failed to open editor</string>
+
+    <!-- Accessibility Service -->
+    <string name="accessibility_service_description">After you consent to capture, this service takes screenshots and scrolls the page on request. It also saves visible text and its position on this device for editing.</string>
+
+    <!-- Messages -->
+    <string name="msg_all_permissions_granted">All permissions granted! Tap Start Service to begin.</string>
+    <string name="msg_service_started">Screenshot service started</string>
+    <string name="msg_screenshot_saved">Screenshot saved to gallery</string>
+    <string name="msg_screenshot_cancelled">Screenshot cancelled</string>
+    <string name="toast_premium_only">Included in this edition</string>
+    <string name="toast_already_premium">You already have premium access</string>
+    <string name="toast_scroll_limit_reached">Scroll limit reached</string>
+
+    <!-- Settings: Watermark & Scroll Limit -->
+    <string name="setting_watermark_title">Watermark</string>
+    <string name="setting_watermark_desc">Add a small watermark below the image</string>
+    <string name="setting_scroll_limit_title">Scroll Limit</string>
+    <string name="setting_scroll_limit_active_title">Scroll Limit (%1$d fragments)</string>
+    <string name="setting_scroll_limit_desc">Maximum fragments per capture</string>
+    <string name="value_unlimited">Unlimited</string>
+
+    <string name="setting_precise_stitching_title">Precise stitching</string>
+    <string name="setting_precise_stitching_desc">Check more of the overlap when matching frames</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_label">Miracle Scroll Community</string>
+
+    <!-- App Shortcut -->
+    <string name="shortcut_capture_short">Long Screenshot</string>
+    <string name="shortcut_capture_long">Start long screenshot</string>
+    <!-- Hints when notifications are not granted -->
+    <!-- Share chooser -->
+    <string name="share_chooser_title">Share screenshot</string>
+
+    <string name="capture_options_desc">Configure watermark behavior and the maximum number of fragments per capture.</string>
+
+
+</resources>

@@ -1,0 +1,283 @@
+package app.miraclescroll.importflow
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+internal data class RecordingView(
+  val sample: RecordingSample, val position: Int, val still: Boolean = false, val steady: Int = 0,
+  val translucent: Boolean = false
+)
+
+/**
+ * Keep a reference over many frames to avoid integrating small errors during slow
+ * motion. A foreign segment may be ignored only if we subsequently match back into
+ * the original coordinate system. Never concatenate independently measured runs.
+ */
+internal class RecordingTrack(private val budget: Long, private val checkActive: () -> Unit = {}) {
+  private var document: Run? = null
+  private var detached: Run? = null
+  private var opening: RecordingSample? = null
+  private var disconnected = false
+
+  fun observe(sample: RecordingSample) {
+    val primary = document
+    if (primary == null) {
+      document = Run(sample)
+      return
+    }
+    if (primary.add(sample)) {
+      detached?.let { primary.reconcile(it) }
+      detached = null
+      disconnected = false
+      return
+    }
+    val candidate = detached
+    if (candidate != null && candidate.add(sample)) {
+      if (!primary.moving && candidate.moving) {
+        // A recording can begin on a detailed launcher or in another app.
+        // Keep its identity for verifying the return, never its pixels.
+        if (primary.unresolvedPage) {
+          opening = primary.stationarySample() ?: throw ImportFailure()
+        }
+        document = candidate
+        detached = null
+        disconnected = false
+      }
+      return
+    }
+    // Do not forget an unbridged document just because a later frame
+    // happens to match the opening screen. Only a proven return can clear it.
+    if (candidate?.unresolvedPage == true) disconnected = true
+    detached = Run(sample)
+  }
+
+  fun finish(checkActive: () -> Unit): List<RecordingView> {
+    val run = document ?: throw ImportFailure()
+    if (!run.moving || disconnected) throw ImportFailure()
+    val end = detached
+    if (end?.unresolvedPage == true) {
+      val last = end.stationarySample() ?: throw ImportFailure()
+      // A held unrelated page can also be the far side of a missed jump.
+      // Only discard it when it is the screen that preceded the scroll.
+      if (opening?.offset(last) != 0) throw ImportFailure()
+    }
+    return run.views(checkActive, opening != null)
+  }
+
+  private inner class Run(first: RecordingSample) {
+    private val height = first.height
+    private val bin = max(4, height / 11)
+    private var anchor = RecordingView(first, 0)
+    private var latest = anchor
+    private var low = anchor
+    private var high = anchor
+    private val samples = mutableMapOf<Int, RecordingView>()
+    private val pauses = mutableMapOf<Int, RecordingView>()
+    private val edgeDepth = bin * 2
+    private val edgeSamples = mutableMapOf<Int, RecordingView>()
+    private var lowHold: RecordingView? = null
+    private var highHold: RecordingView? = null
+    private var settledFrames = 1
+    private var returning = false
+    private val bytesPerView = height * (RECORDING_COLUMNS + 20L)
+
+    val moving get() = high.position - low.position >= max(12, height / 12)
+
+    val unresolvedPage get() = moving || (low.sample.hasContent && latest !== low)
+
+    fun stationarySample(): RecordingSample? {
+      if (high.position != low.position || settledFrames < 3) return null
+      return pauses.values.maxByOrNull { it.steady }?.sample
+    }
+
+    init {
+      samples[0] = anchor
+    }
+
+    fun add(sample: RecordingSample): Boolean {
+      val position = locate(sample) ?: return false
+      settledFrames = if (abs(position - latest.position) <= 1) settledFrames + 1 else 1
+      // Scrolling may have stopped while a finger marker is still fading.
+      // Rank by consecutive stable observations, not by a fixed wait time.
+      val steady = if (position == latest.position && sample.stableBody(latest.sample)) latest.steady + 1 else 0
+      val current = RecordingView(sample, position, settledFrames >= 3, steady)
+      if (position > high.position) returning = true
+      else if (position > latest.position + 2 || (position == high.position && settledFrames >= 3)) returning = false
+      latest = current
+      if (abs(position - anchor.position) >= bin * 2) anchor = current
+      retain(current)
+      return true
+    }
+
+    // A reverse pass can close a previously unobserved gap. The returning
+    // frame must match both coordinate systems. An unrelated interlude has
+    // no such match and contributes no pixels.
+    fun reconcile(other: Run) {
+      val shared = other.locate(latest.sample) ?: return
+      val translation = latest.position - shared
+      if (other.low.position + translation >= low.position &&
+          other.high.position + translation <= high.position) return
+
+      // Check all nearby witnesses before extending either end. Keep the
+      // live tracking reference at the return frame, not the remote extreme.
+      val retained = (other.stored() + other.latest).distinctBy { it.sample.timeUs }
+      var confirmed = false
+      for (view in retained) {
+        val expected = shared - view.position
+        if (abs(expected) > height * 2 / 3) continue
+        checkActive()
+        val match = view.sample.offset(latest.sample) ?: continue
+        if (abs(match - expected) > 3) throw ImportFailure()
+        confirmed = true
+      }
+      if (!confirmed) throw ImportFailure()
+      val covered = low.position..high.position
+      for (view in retained) {
+        checkActive()
+        val position = view.position + translation
+        if (position !in covered) retain(view.copy(position = position))
+      }
+    }
+
+    private fun retain(current: RecordingView) {
+      val position = current.position
+      if (position < low.position) {
+        low = current
+        lowHold = null
+      } else if (position == low.position) lowHold = current
+      if (position > high.position) {
+        high = current
+        highHold = null
+      } else if (position == high.position) highHold = current
+
+      val key = Math.floorDiv(position + bin / 2, bin)
+      val old = samples[key]
+      if (old == null || abs(position - key * bin) < abs(old.position - key * bin)) {
+        samples[key] = current
+      }
+      // A notification during a later pause must not evict the original
+      // observation used for ordinary document voting.
+      if (current.still && current.steady > (pauses[key]?.steady ?: -1)) {
+        if (key in pauses || pauses.size < budget / bytesPerView / 4) pauses[key] = current
+      }
+      // Near the ends a small shift can be the only unobscured view of
+      // pixels hidden behind a floating button. Preserve finer spacing there.
+      edgeSamples.values.removeAll { it.position - low.position > edgeDepth && high.position - it.position > edgeDepth }
+      if (position - low.position <= edgeDepth || high.position - position <= edgeDepth) {
+        val finer = max(1, bin / 4)
+        val edge = Math.floorDiv(position + finer / 2, finer)
+        val previous = edgeSamples[edge]
+        if (previous == null || abs(position - edge * finer) < abs(previous.position - edge * finer)) {
+          edgeSamples[edge] = current
+        }
+      }
+      while ((samples.size + edgeSamples.size + pauses.size + 6) * bytesPerView > budget) {
+        if (pauses.isEmpty()) throw ImportFailure()
+        pauses.remove(pauses.keys.first())
+      }
+    }
+
+    private fun locate(sample: RecordingSample): Int? {
+      val fromAnchor = anchor.sample.offset(sample)
+      if (fromAnchor != null) return anchor.position + fromAnchor
+      if (latest !== anchor) {
+        val fromLatest = latest.sample.offset(sample)
+        if (fromLatest != null) return latest.position + fromLatest
+      }
+      // On a reversal or a return from another app the last frame can be
+      // contaminated. Try the nearest spatial reference away from it.
+      val key = Math.floorDiv(latest.position + bin / 2, bin)
+      val backup = samples[key - 2] ?: samples[key + 2]
+      if (backup != null && backup !== anchor && backup !== latest) {
+        backup.sample.offset(sample)?.let { return backup.position + it }
+      }
+      return relocate(sample)
+    }
+
+    // A seek can jump over many screens in either direction. Search the
+    // retained spatial index only after local tracking fails. Two separated
+    // references must independently agree, and a competing location vetoes
+    // the result. Never extend either end of the document via a global match.
+    private fun relocate(sample: RecordingSample): Int? {
+      if (!sample.hasContent || high.position - low.position < height / 2) return null
+      val references = (samples.values + low + high).distinctBy { it.position }.sortedBy { it.position }
+      var previous = Int.MIN_VALUE
+      var firstReference = 0
+      var firstVote: Int? = null
+      var sum = 0L
+      var count = 0
+      for (ref in references) {
+        if (previous != Int.MIN_VALUE && ref.position - previous < bin * 3 / 2 && ref.position != high.position) continue
+        previous = ref.position
+        checkActive()
+        val shift = ref.sample.offset(sample, revisit = true) ?: continue
+        val position = ref.position + shift
+        if (position !in low.position - 2..high.position + 2) continue
+        if (firstVote != null && abs(position - firstVote) > 2) return null
+        if (firstVote == null) {
+          firstVote = position
+          firstReference = ref.position
+        } else if (ref.position - firstReference < bin) continue
+        sum += position
+        count++
+      }
+      if (count < 2) return null
+      return (sum.toDouble() / count).roundToInt().coerceIn(low.position, high.position)
+    }
+
+    private fun stored() =
+      (samples.values + edgeSamples.values + listOfNotNull(low, lowHold, high, highHold))
+        .distinctBy { it.sample.timeUs }
+
+    fun views(checkActive: () -> Unit, entered: Boolean): List<RecordingView> {
+      val base = stored().sortedBy { it.position }
+      val layered = RecordingBands.detect(base)
+      val stops = pauses.values.sortedBy { it.position }
+      val translucent = !layered && RecordingBands.translucent(stops, checkActive)
+      val retained = if (layered || translucent) (base + stops).distinctBy { it.sample.timeUs } else base
+      // An elastic list briefly moves beyond its real endpoint. Only prefer
+      // the held position after a short uninterrupted return from a single
+      // peak. A deliberate revisit must keep the farthest covered content.
+      val rebound = returning && settledFrames >= 3 &&
+        high.position - latest.position in 2..height / 6 &&
+        RecordingBands.emptyTail(base, high, latest)
+      val endpoint = if (rebound) stops.lastOrNull { it.position == latest.position } ?: latest else high
+      // A sheet settling into place can move a few pixels before any swipe.
+      val start = stops.firstOrNull()?.takeIf { entered && translucent &&
+        it.position - low.position in 1..height / 100 && it.sample.timeUs > low.sample.timeUs }
+      val ordered = (retained.filter { (start == null || it.position > start.position) &&
+        (!rebound || it.position < endpoint.position) } + listOfNotNull(start, endpoint.takeIf { rebound }))
+        .sortedBy { it.position }
+      // Independently validate each spatial seam, including visits out of
+      // chronological order. Tracking continuity alone is not seam evidence.
+      val result = mutableListOf(ordered.first())
+      val offsets = mutableListOf(0.0)
+      for (view in ordered.drop(1)) {
+        checkActive()
+        // Re-register against several independent neighbors. An overlap must
+        // still have a unique match. Only minor rounding drift is correctable.
+        val estimates = mutableListOf<Double>()
+        for (i in result.lastIndex downTo max(0, result.size - 5)) {
+          val prev = result[i]
+          val distance = view.position - prev.position
+          if (distance > height * 2 / 3) break
+          val match = prev.sample.offset(view.sample) ?: continue
+          if (abs(match - distance) > 3) continue
+          estimates += offsets[i] + prev.sample.refinedOffset(view.sample, match)
+          if (estimates.size == 3) break
+        }
+        if (estimates.isEmpty()) continue
+        estimates.sort()
+        if (estimates.last() - estimates.first() > 1.25) continue
+        val measured = estimates.average()
+        if (measured < offsets.last() - .5) continue
+        result += view
+        offsets += max(measured, offsets.last())
+      }
+      if (result.last().position != endpoint.position) throw ImportFailure()
+      return result.mapIndexed { i, v -> v.copy(position = offsets[i].roundToInt(), translucent = translucent) }
+    }
+  }
+}

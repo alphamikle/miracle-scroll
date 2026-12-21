@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crop_cutout_add">Add cutout</string>
+    <string name="crop_cutout_premium">Premium</string>
+    <string name="crop_cutout_premium_message">Cutouts are available with Premium.</string>
+    <string name="crop_cutout_view_premium">View Premium</string>
+    <string name="crop_cutout_access_changed">Premium access changed. Review your crop and try again.</string>
+    <string name="crop_cutout_count">%1$d / %2$d</string>
+    <string name="crop_cutout_count_description">%1$d of %2$d cutouts used</string>
+    <string name="crop_cutout_frame">Whole screenshot</string>
+    <string name="crop_cutout_slot">Cutout %1$d</string>
+    <string name="crop_cutout_range">Cutout %1$d, from source row %2$d up to but excluding row %3$d</string>
+    <string name="crop_cutout_remove">Remove cutout</string>
+    <string name="crop_cutout_remove_slot">Remove cutout %1$d</string>
+    <string name="crop_cutout_start">Start · %1$d</string>
+    <string name="crop_cutout_end">End · %1$d</string>
+    <string name="crop_cutout_start_description">Cutout %1$d starts at source row %2$d</string>
+    <string name="crop_cutout_end_description">Cutout %1$d ends before source row %2$d</string>
+    <string name="crop_cutout_expand_top">Extend cutout %1$d up one row</string>
+    <string name="crop_cutout_expand_bottom">Extend cutout %1$d down one row</string>
+    <string name="crop_cutout_shrink_top">Move the start of cutout %1$d down one row</string>
+    <string name="crop_cutout_shrink_bottom">Move the end of cutout %1$d up one row</string>
+    <string name="crop_cutout_empty">Keep at least one row to save or share.</string>
+
+    <style name="CropCutoutSlot" parent="CropChoice">
+        <item name="android:saveEnabled">false</item>
+        <item name="android:visibility">gone</item>
+        <item name="checkedIconVisible">false</item>
+        <item name="chipIconVisible">true</item>
+        <item name="chipIconSize">12dp</item>
+    </style>
+</resources>

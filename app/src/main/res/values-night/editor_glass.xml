@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="editor_powder">#15478C</color>
+    <color name="editor_iris">#31275F</color>
+    <color name="editor_aqua">#094653</color>
+    <color name="editor_mist">#121F42</color>
+    <color name="editor_glass_high">#D3253C5A</color>
+    <color name="editor_glass_low">#D50B172D</color>
+    <color name="editor_reflection">#3DFFFFFF</color>
+    <color name="editor_control">#15FFFFFF</color>
+    <color name="editor_selected">#254E83</color>
+    <color name="editor_accent_ink">#D3E6FF</color>
+    <color name="editor_notice">#F4213553</color>
+    <color name="editor_scrim">#E50A172C</color>
+    <color name="editor_shadow">#000616</color>
+</resources>

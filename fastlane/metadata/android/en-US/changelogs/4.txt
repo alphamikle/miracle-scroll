@@ -1,0 +1,1 @@
+First Community release. All tools are available offline, including text editing, section removal and scrolling video export. Watermarks are off by default.

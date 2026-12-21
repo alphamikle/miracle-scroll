@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MiracleScroll" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/palette_ink</item>
+        <item name="colorOnPrimary">@color/palette_on_ink</item>
+        <item name="colorPrimaryContainer">@color/palette_tint</item>
+        <item name="colorOnPrimaryContainer">@color/palette_on_tint</item>
+        <item name="colorSecondary">@color/palette_secondary</item>
+        <item name="colorOnSecondary">@color/palette_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/palette_secondary_tint</item>
+        <item name="colorOnSecondaryContainer">@color/palette_on_secondary_tint</item>
+        <item name="android:colorBackground">@color/palette_page</item>
+        <item name="colorOnBackground">@color/palette_text</item>
+        <item name="android:windowBackground">@color/palette_page</item>
+        <item name="colorSurface">@color/palette_surface</item>
+        <item name="colorOnSurface">@color/palette_text</item>
+        <item name="colorSurfaceVariant">@color/palette_high</item>
+        <item name="colorOnSurfaceVariant">@color/palette_muted</item>
+        <item name="colorSurfaceContainerLowest">@color/palette_surface</item>
+        <item name="colorSurfaceContainerLow">@color/palette_low</item>
+        <item name="colorSurfaceContainer">@color/palette_low</item>
+        <item name="colorSurfaceContainerHigh">@color/palette_high</item>
+        <item name="colorSurfaceContainerHighest">@color/palette_high</item>
+        <item name="colorOutline">@color/palette_outline</item>
+        <item name="colorOutlineVariant">@color/palette_divider</item>
+    </style>
+
+    <style name="Theme.MiracleScroll.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.MiracleScroll</item>
+    </style>
+
+    <style name="EditorToolbarTitle" parent="TextAppearance.Material3.TitleLarge">
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="EditorActionButtonPrimary" parent="Widget.Material3.Button">
+        <item name="android:minHeight">52dp</item>
+        <item name="cornerRadius">14dp</item>
+    </style>
+
+    <style name="EditorActionButtonSecondary" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">52dp</item>
+        <item name="cornerRadius">14dp</item>
+    </style>
+</resources>

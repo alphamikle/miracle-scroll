@@ -1,0 +1,5 @@
+<resources>
+    <string name="text_restore_title">Text changes were lost</string>
+    <string name="text_restore_message">Android restarted the editor. The original text is visible again, including anything you removed. Review the screenshot before saving it.</string>
+    <string name="text_restore_review">Review screenshot</string>
+</resources>

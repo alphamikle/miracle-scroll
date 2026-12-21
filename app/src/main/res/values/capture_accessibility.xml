@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_accessibility_disabled">Disabled</string>
+    <string name="capture_accessibility_disconnected">Enabled, but currently disconnected</string>
+    <string name="capture_accessibility_connected">Connected</string>
+    <string name="capture_accessibility_open_settings">Open Accessibility settings</string>
+    <string name="capture_enable_accessibility">Enable Accessibility Service first</string>
+    <string name="capture_grant_overlay">Grant overlay permission</string>
+    <string name="capture_start_failed">Failed to start capture</string>
+
+    <string name="capture_diagnostics_title">Capture diagnostics</string>
+    <string name="capture_diagnostics_close">Close</string>
+    <string name="capture_diagnostics_loading">Reading diagnostics…</string>
+    <string name="capture_diagnostics_none">None recorded</string>
+    <string name="capture_diagnostics_last_success">Last successful capture</string>
+    <string name="capture_diagnostics_last_error">Last capture error</string>
+    <string name="capture_diagnostics_system_code">System error code %1$d</string>
+    <string name="capture_diagnostics_last_cancel">Last Cancel</string>
+    <string name="capture_diagnostics_connections">Recent Accessibility connection events</string>
+    <string name="capture_diagnostics_exits">Recent app process exits</string>
+    <string name="capture_diagnostics_exits_unavailable">Android exit history is unavailable</string>
+    <string name="capture_diagnostics_time_and_pid">%1$s · PID %2$d</string>
+    <string name="capture_diagnostics_disconnected">Disconnected</string>
+    <string name="capture_diagnostics_after_cancel">Cancel was recorded %1$d ms before this exit for the same PID.</string>
+    <string name="capture_diagnostics_no_recent_cancel">No matching Cancel for this PID in the preceding %1$d seconds.</string>
+
+    <string name="capture_exit_crash">App crash (Java)</string>
+    <string name="capture_exit_native_crash">App crash (native)</string>
+    <string name="capture_exit_anr">App stopped responding (ANR)</string>
+    <string name="capture_exit_sigkill">SIGKILL (cause unknown)</string>
+    <string name="capture_exit_signal">Signal %1$d (cause unknown)</string>
+    <string name="capture_exit_low_memory">System killed process under memory pressure</string>
+    <string name="capture_exit_resource_usage">System killed process for excessive resource use</string>
+    <string name="capture_exit_freezer">System app freezer killed process</string>
+    <string name="capture_exit_user_request">User-requested stop</string>
+    <string name="capture_exit_user_request_legacy">User-requested stop or app change</string>
+    <string name="capture_exit_user_stopped">Android user profile stopped</string>
+    <string name="capture_exit_self">App exited (status %1$d)</string>
+    <string name="capture_exit_initialization_failure">App initialization failed</string>
+    <string name="capture_exit_permission_change">Permission changed</string>
+    <string name="capture_exit_dependency_died">App dependency exited</string>
+    <string name="capture_exit_package_state_change">App component state changed</string>
+    <string name="capture_exit_package_updated">App updated</string>
+    <string name="capture_exit_other">Other system reason</string>
+    <string name="capture_exit_unknown">Unknown exit reason (Android code %1$d)</string>
+
+    <string name="capture_exit_importance">Last reported process state · %1$s</string>
+    <string name="capture_exit_foreground">Foreground</string>
+    <string name="capture_exit_foreground_service">Foreground service</string>
+    <string name="capture_exit_visible">Visible</string>
+    <string name="capture_exit_perceptible">Perceptible</string>
+    <string name="capture_exit_service">Background service</string>
+    <string name="capture_exit_cached">Cached in background</string>
+    <string name="capture_exit_importance_other">Android importance %1$d</string>
+</resources>

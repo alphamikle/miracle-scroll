@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="palette_ink">#5436DD</color>
+    <color name="palette_on_ink">#FFFFFF</color>
+    <color name="palette_tint">#E7E3FF</color>
+    <color name="palette_on_tint">#321B92</color>
+    <color name="palette_secondary">#056957</color>
+    <color name="palette_on_secondary">#FFFFFF</color>
+    <color name="palette_secondary_tint">#C0F6E9</color>
+    <color name="palette_on_secondary_tint">#053F34</color>
+    <color name="palette_page">#F5F4FF</color>
+    <color name="palette_surface">#FFFFFF</color>
+    <color name="palette_low">#F7F6FF</color>
+    <color name="palette_high">#EDEBFC</color>
+    <color name="palette_text">#161431</color>
+    <color name="palette_muted">#53526A</color>
+    <color name="palette_outline">#76768A</color>
+    <color name="palette_divider">#D7D6EC</color>
+</resources>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_service_off">Screen capture service is off</string>
+    <string name="capture_service_reconnecting">Waiting for Android to reconnect</string>
+    <string name="capture_service_restore">Tap to open Accessibility settings and enable Miracle Scroll.</string>
+    <string name="xiaomi_background">Background capture on Xiaomi</string>
+    <string name="xiaomi_autostart_detail">If the service keeps disconnecting, allow background autostart for Miracle Scroll.</string>
+    <string name="xiaomi_autostart">Background autostart</string>
+    <string name="xiaomi_power_detail">In App info, open Power and select No restrictions.</string>
+    <string name="xiaomi_app_info">Open App info</string>
+    <string name="capture_recovery_disconnected">Android hasn’t connected the capture service yet. You can retry here or check Miracle Scroll in Accessibility settings.</string>
+    <string name="capture_recovery_disabled">The capture service is off. Open Accessibility settings and select Miracle Scroll.</string>
+    <string name="capture_recovery_ready_first">The service is connected. Return to the screen you want to capture, then tap the button below.</string>
+    <string name="capture_recovery_capture_screen">Capture this screen</string>
+    <string name="capture_recovery_ready_next">The service is connected. Return to the captured window and tap Retry.</string>
+    <string name="capture_recovery_return">Return to the original window and tap Retry. If it closed, save the captured part and start a new capture.</string>
+    <string name="capture_recovery_verify_window">Android assigned a different window ID. If this is the original screen, verify its contents to continue. You can also save the captured part.</string>
+    <string name="capture_recovery_verify">Verify this screen</string>
+    <string name="capture_recovery_settings_window">Android is showing the same Settings window used for recovery. Save the captured part, then start a new capture from the screen you want.</string>
+    <string name="capture_recovery_restart">After checking the service, return to the screen you want and start a new capture.</string>
+    <string name="capture_recovery_settings_unavailable">Open system settings, choose Accessibility, then select Miracle Scroll.</string>
+</resources>

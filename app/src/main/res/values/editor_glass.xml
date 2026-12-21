@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="editor_powder">#AAA1FF</color>
+    <color name="editor_iris">#CDC8FF</color>
+    <color name="editor_aqua">#ABE9EF</color>
+    <color name="editor_mist">#D5E5FF</color>
+    <color name="editor_glass_high">#EAFFFFFF</color>
+    <color name="editor_glass_low">#BCEBF4FF</color>
+    <color name="editor_reflection">#FAFFFFFF</color>
+    <color name="editor_control">#ABFFFFFF</color>
+    <color name="editor_selected">#E1DCFF</color>
+    <color name="editor_accent_ink">#4225C5</color>
+    <color name="editor_notice">#F4102445</color>
+    <color name="editor_notice_text">#F7FAFF</color>
+    <color name="editor_scrim">#E5EFF6FF</color>
+    <color name="editor_azure">#5436DD</color>
+    <color name="editor_shadow">#24497F</color>
+
+    <style name="EditorGlassButton" parent="Widget.Material3.Button">
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:insetTop">2dp</item>
+        <item name="android:insetBottom">2dp</item>
+        <item name="android:textColor">@color/editor_button_text</item>
+        <item name="backgroundTint">@color/editor_button_fill</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="strokeColor">@color/editor_reflection</item>
+        <item name="iconTint">@color/editor_button_text</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconSize">20dp</item>
+    </style>
+
+    <style name="EditorGlassStep" parent="EditorGlassButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+    </style>
+
+    <style name="EditorGlassChoice" parent="CropChoice">
+        <item name="android:textAppearance">@style/EditorChoiceLabel</item>
+        <item name="android:textColor">@color/editor_choice_text</item>
+        <item name="android:textAlignment">center</item>
+        <item name="chipMinHeight">42dp</item>
+        <item name="chipMinTouchTargetSize">48dp</item>
+        <item name="chipStartPadding">4dp</item>
+        <item name="chipEndPadding">4dp</item>
+        <item name="textStartPadding">4dp</item>
+        <item name="textEndPadding">4dp</item>
+        <item name="checkedIconVisible">false</item>
+        <item name="chipBackgroundColor">@color/editor_choice_fill</item>
+        <item name="chipSurfaceColor">@android:color/transparent</item>
+        <item name="chipStrokeWidth">1dp</item>
+        <item name="chipStrokeColor">@color/editor_choice_edge</item>
+        <item name="shapeAppearanceOverlay">@style/EditorChoiceShape</item>
+    </style>
+
+    <style name="EditorChoiceShape" parent="">
+        <item name="cornerSize">50%</item>
+    </style>
+
+    <style name="EditorChoiceLabel" parent="TextAppearance.Material3.LabelLarge">
+        <item name="android:textSize">15sp</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:textColor">@color/editor_choice_text</item>
+    </style>
+
+    <style name="EditorGlassSlot" parent="EditorGlassChoice">
+        <item name="android:saveEnabled">false</item>
+        <item name="android:visibility">gone</item>
+        <item name="chipIconVisible">true</item>
+        <item name="chipIconSize">14dp</item>
+        <item name="iconStartPadding">6dp</item>
+        <item name="iconEndPadding">2dp</item>
+        <item name="chipEndPadding">10dp</item>
+    </style>
+</resources>

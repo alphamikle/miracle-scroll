@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="text_tool">Text</string>
+    <string name="text_tool_pick">Tap text to edit</string>
+    <string name="text_tool_exit">Close text tool</string>
+    <string name="text_tool_cancel">Cancel text change</string>
+    <string name="text_tool_apply">Apply text change</string>
+    <string name="text_tool_undo">Undo text change</string>
+    <string name="text_tool_redo">Redo text change</string>
+    <string name="text_tool_canvas">Screenshot text</string>
+    <string name="text_tool_edit_here">Edit text here</string>
+    <string name="text_tool_searching">Finding text…</string>
+    <string name="text_tool_miss">No text found here. Try another line.</string>
+    <string name="text_tool_failed">Couldn’t read this text. Try again.</string>
+    <string name="text_tool_removed">This area is cut out.</string>
+    <string name="text_tool_editing">Editing text</string>
+    <string name="text_tool_approximate">Style may differ</string>
+    <string name="text_tool_length">%1$d / %2$d</string>
+    <string name="text_tool_count">%1$s · %2$s</string>
+    <string name="text_tool_limit">Character limit reached</string>
+    <string name="text_tool_one_line">Use a single line</string>
+    <string name="text_tool_overflow">Text doesn’t fit. Shorten it.</string>
+    <string name="text_tool_save_failed">Couldn’t apply the change. Try again.</string>
+
+    <style name="TextToolAction" parent="android:Widget.ImageButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/editor_close</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:tint">@color/editor_button_text</item>
+    </style>
+</resources>

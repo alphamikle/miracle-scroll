@@ -1,0 +1,17 @@
+<resources>
+    <item type="id" name="cropWhole" />
+    <item type="id" name="cropFitWidth" />
+    <item type="id" name="cropNative" />
+    <item type="id" name="cropIncrease" />
+    <item type="id" name="cropDecrease" />
+    <item type="id" name="cropTop" />
+    <item type="id" name="cropBottom" />
+    <item type="id" name="cropReset" />
+    <item type="id" name="cropCutoutSlot1" />
+    <item type="id" name="cropCutoutSlot2" />
+    <item type="id" name="cropCutoutSlot3" />
+    <item type="id" name="cropCutoutSlot4" />
+    <item type="id" name="cropCutoutSlot5" />
+    <item type="id" name="cropWholeScreenshot" />
+    <item type="id" name="cropRemoveCutout" />
+</resources>

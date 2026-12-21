@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="text_premium_message">Screenshot text editing is available with Premium.</string>
+    <string name="text_premium_access_changed">Premium access ended. Unsaved text changes were discarded and the original text is visible again. Review the screenshot before saving or sharing it.</string>
+    <string name="text_premium_export_blocked">Premium access changed. The edited screenshot could not be exported.</string>
+</resources>

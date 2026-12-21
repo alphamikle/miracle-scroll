@@ -1,0 +1,25 @@
+PaddleOCR models by the PaddlePaddle Authors
+https://github.com/PaddlePaddle/PaddleOCR
+
+PaddlePaddle distributes these two ONNX models and their configurations
+under the Apache License 2.0. See Apache-2.0.txt in this directory.
+Both inference.onnx files are renamed here and otherwise unchanged.
+
+PP-OCRv5_mobile_det.onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/tree/e6f4fa85f00e168c862bc462aebca69eef9b3d3d
+SHA-256 a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d
+
+eslav_PP-OCRv5_mobile_rec.onnx
+https://huggingface.co/PaddlePaddle/eslav_PP-OCRv5_mobile_rec_onnx/tree/9a32171fc5718746875e1a261818884517975013
+SHA-256 b3018ef2b09a0250b6e0c8e871c927098363e5fd4df890cc68e8358eb0aaf1bd
+
+eslav-characters.txt is a modified version of the recognizer's inference.yml.
+After the modification notice, it contains only PostProcess.character_dict,
+with one UTF-8 entry per line in the original order. The decoder adds the
+CTC blank and space at runtime.
+
+ONNX Runtime for Android 1.23.2
+Copyright (c) Microsoft Corporation
+https://github.com/microsoft/onnxruntime/tree/v1.23.2
+Distributed under the MIT License. See ONNXRuntime-LICENSE.txt and
+ONNXRuntime-ThirdPartyNotices.txt in this directory.

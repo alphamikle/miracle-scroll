@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/editor_panel"
+    android:insetLeft="8dp"
+    android:insetRight="8dp"
+    android:insetTop="6dp"
+    android:insetBottom="6dp" />

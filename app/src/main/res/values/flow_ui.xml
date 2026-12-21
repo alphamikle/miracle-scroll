@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="flow_capture_controls">Screenshot controls</string>
+    <string name="flow_count_of">%1$d of %2$d captured</string>
+    <plurals name="flow_count">
+        <item quantity="one">%1$d fragment captured</item>
+        <item quantity="other">%1$d fragments captured</item>
+    </plurals>
+    <string name="flow_dimensions">%1$d × %2$d px</string>
+    <string name="flow_watermarked">Watermark</string>
+    <string name="flow_separator">" · "</string>
+    <string name="flow_count_status">%1$s. %2$s</string>
+    <string name="flow_overview">Whole screenshot</string>
+    <string name="flow_latest_join">Latest join</string>
+    <string name="flow_inspect_join">Expand latest join</string>
+    <string name="flow_collapse_join">Collapse latest join</string>
+    <string name="flow_join_native">Latest join · 1:1</string>
+    <string name="flow_join_unavailable">Join preview unavailable</string>
+    <string name="flow_next">Capture</string>
+    <string name="flow_retry">Retry</string>
+    <string name="flow_ended">End of page</string>
+    <string name="flow_edit">Edit</string>
+    <string name="flow_crop">Crop</string>
+    <string name="flow_save">Save</string>
+    <string name="flow_cancel">Cancel</string>
+    <string name="flow_share">Share screenshot</string>
+    <string name="flow_settings">Accessibility settings</string>
+    <string name="flow_working">In progress</string>
+    <string name="flow_saved">Saved to Screenshots</string>
+    <string name="flow_open">Open</string>
+    <string name="flow_dismiss">Dismiss</string>
+</resources>

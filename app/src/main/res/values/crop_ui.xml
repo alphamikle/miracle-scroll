@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crop_recover_capture">Recover unedited screenshot</string>
+    <string name="crop_title">Edit screenshot</string>
+    <string name="crop_close">Close editor</string>
+    <string name="crop_discard_title">Discard this screenshot?</string>
+    <string name="crop_discard_edits">Discard changes?</string>
+    <string name="crop_original_safe">Your original screenshot will stay in the gallery.</string>
+    <string name="crop_discard_message">If you leave without saving, this screenshot will be lost.</string>
+    <string name="crop_keep_editing">Keep editing</string>
+    <string name="crop_discard">Discard</string>
+    <string name="crop_save">Save</string>
+    <string name="crop_share">Share</string>
+    <string name="crop_whole">Whole</string>
+    <string name="crop_fit_width">Fit width</string>
+    <string name="crop_native">1:1</string>
+    <string name="crop_native_description">1:1, original pixels</string>
+    <string name="crop_top">Top</string>
+    <string name="crop_bottom">Bottom</string>
+    <string name="crop_edge_value">%1$s · %2$d px</string>
+    <string name="crop_edge_description">%1$s edge, %2$d pixels trimmed</string>
+    <string name="crop_step_less">−1</string>
+    <string name="crop_step_more">+1</string>
+    <string name="crop_remove_pixel">Trim one more pixel</string>
+    <string name="crop_restore_pixel">Restore one pixel</string>
+    <string name="crop_remove_at_edge">%1$s edge: trim one more pixel</string>
+    <string name="crop_restore_at_edge">%1$s edge: restore one pixel</string>
+    <string name="crop_reset">Reset crop</string>
+    <string name="crop_select_top">Select top edge</string>
+    <string name="crop_select_bottom">Select bottom edge</string>
+    <string name="crop_output_size">%1$d × %2$d px</string>
+    <string name="crop_hint">Drag an edge to crop. Pinch to zoom.</string>
+    <string name="crop_canvas">Screenshot crop preview</string>
+    <string name="crop_canvas_state">%1$s edge, %2$d pixels trimmed. Output %3$d by %4$d pixels. Zoom %5$d%%.</string>
+    <string name="crop_loading">Opening screenshot…</string>
+    <string name="crop_exporting">Exporting screenshot…</string>
+    <string name="crop_loading_detail">Loading original pixels</string>
+    <string name="crop_retry_detail">Reload image detail</string>
+    <string name="crop_open_failed">Could not open this screenshot.</string>
+    <string name="crop_export_failed">Could not save the screenshot. Try again.</string>
+    <string name="crop_saved">Saved to Screenshots</string>
+
+    <!-- Image overlays need contrast on arbitrary source pixels in either theme. -->
+    <color name="crop_mask">#A5101824</color>
+    <color name="crop_hatch">#48FFFFFF</color>
+    <color name="crop_handle_ink">#182338</color>
+    <color name="crop_handle_light">#FFFFFF</color>
+
+    <style name="CropChoice" parent="Widget.Material3.Chip.Filter">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:checkable">true</item>
+        <item name="ensureMinTouchTargetSize">true</item>
+        <item name="chipMinHeight">36dp</item>
+    </style>
+
+    <style name="CropStepButton" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minWidth">56dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+    </style>
+</resources>
