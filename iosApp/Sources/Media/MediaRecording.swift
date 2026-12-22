@@ -48,15 +48,12 @@ struct MediaRecording {
 
     func stitch(progress: (Double) -> Void) throws -> CGImage {
         let session = RecordingImport()
-        var last: Int64?
         var size: CGSize?
         try read(luma: true, size: &size) { buffer, time in
-            // Preserve the tail even when the scroll ends between regular samples.
-            if let last, time - last < 30_000, duration - time > 30_000 { return }
+            // During a flick a single intermediate frame may be the only overlap.
             try withPlane(buffer, luma: true) { plane in
                 try session.observe(sample: plane.sample(time: time), isCancelled: MediaEngine.isCancelled)
             }
-            last = time
             progress(0.58 * min(1, Double(time) / Double(duration)))
         }
         try Task.checkCancellation()

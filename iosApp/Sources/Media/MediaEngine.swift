@@ -24,7 +24,7 @@ enum ImportIssue: LocalizedError {
             if let index { return "Check the order and overlap of screenshots \(index) and \(index + 1)." }
             return "Choose at least two different screenshots with clear, continuous overlap."
         case .unreadableVideo: return "The recording could not be read. Choose a complete video."
-        case .motion: return "The scroll could not be followed. Try a slower, continuous recording."
+        case .motion: return "The frames don’t share enough detail to join. Try trimming cuts or screen changes."
         case .tooLarge: return "This import is too large. Try fewer screenshots or a shorter recording."
         }
     }

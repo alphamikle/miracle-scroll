@@ -144,6 +144,48 @@ final class MediaTests: XCTestCase {
         }
     }
 
+    func testFastFlickNeedsEveryIntermediateVideoFrame() async throws {
+        // At 60 Hz, dropping every second frame loses an entire viewport.
+        // At 120 Hz, any three consecutive omissions do the same.
+        for (rate, step) in [(60, 270), (120, 140)] {
+            let positions = Array(stride(from: 0, through: 1120, by: step))
+            let url = try await movie(positions, rotated: false, fps: Int32(rate))
+            let result = try await MediaEngine.recording(url, access: free, display: display) { _ in }
+            let distance = try XCTUnwrap(positions.last)
+            XCTAssertEqual(result.width, 256)
+            XCTAssertEqual(result.height, 512 + distance)
+            guard result.height == 512 + distance else { return }
+            // At 120 fps AVC quantizes the noise pattern heavily. Match against
+            // the actual decoded samples and require the exact document row.
+            let rows = try pixels(result)
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let reader = try AVAssetReader(asset: asset)
+            let video = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            reader.add(video)
+            XCTAssertTrue(reader.startReading())
+            var covered = Array(repeating: false, count: rows.count)
+            for (frame, top) in positions.enumerated() {
+                let buffer = try XCTUnwrap(video.copyNextSampleBuffer()?.imageBuffer)
+                XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer, .readOnly), kCVReturnSuccess)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt32.self)
+                let stride = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<UInt32>.stride
+                let first = frame == 0 ? 0 : 68
+                let end = frame == positions.count - 1 ? 512 : 480
+                for y in first..<end {
+                    for x in 0..<256 {
+                        let target = (top + y) * 256 + x
+                        if rows[target] == base[y * stride + x] { covered[target] = true }
+                    }
+                }
+            }
+            XCTAssertTrue(covered.allSatisfy { $0 }, "Unmatched pixels at \(rate) fps")
+        }
+    }
+
     func testStillRecordingCannotProduceAScroll() async throws {
         let file = try await movie([0, 0, 0, 0], rotated: false)
         do {
@@ -234,7 +276,7 @@ final class MediaTests: XCTestCase {
         return file
     }
 
-    private func movie(_ tops: [Int], rotated: Bool) async throws -> URL {
+    private func movie(_ tops: [Int], rotated: Bool, fps: Int32 = 2) async throws -> URL {
         let file = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
         let writer = try AVAssetWriter(outputURL: file, fileType: .mov)
         let width = rotated ? 512 : 256, height = rotated ? 256 : 512
@@ -266,11 +308,11 @@ final class MediaTests: XCTestCase {
             fill(try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)), stride: CVPixelBufferGetBytesPerRow(buffer),
                  top: top, rotated: rotated)
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: 2)) else {
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: fps)) else {
                 throw writer.error ?? CocoaError(.fileWriteUnknown)
             }
         }
-        writer.endSession(atSourceTime: CMTime(value: Int64(tops.count), timescale: 2))
+        writer.endSession(atSourceTime: CMTime(value: Int64(tops.count), timescale: fps))
         input.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }

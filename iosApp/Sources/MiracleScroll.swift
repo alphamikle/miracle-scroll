@@ -210,7 +210,7 @@ private struct AppSettings: View {
                 }
                 Section("Capture tips") {
                     Label("Keep some of the same content visible in each screenshot.", systemImage: "rectangle.on.rectangle")
-                    Label("For recordings, scroll steadily and pause at both ends.", systemImage: "hand.draw")
+                    Label("Keep the same page visible throughout the recording.", systemImage: "hand.draw")
                 }
                 Section("Privacy") {
                     Text("Images, video and text are processed on your iPhone. You decide which files to save to Photos or share.")

@@ -80,6 +80,7 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
     private var low = anchor
     private var high = anchor
     private val samples = mutableMapOf<Int, RecordingView>()
+    private val bridges = mutableMapOf<Int, RecordingView>()
     private val pauses = mutableMapOf<Int, RecordingView>()
     private val edgeDepth = bin * 2
     private val edgeSamples = mutableMapOf<Int, RecordingView>()
@@ -114,6 +115,12 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       // A sustained pause at the extreme, unlike a short plateau, is a deliberate visit.
       else if (position > latest.position + 2 ||
           (position == high.position && sample.timeUs - high.sample.timeUs >= 150_000L)) returning = false
+      // The last frame before a large jump may be the only one with enough
+      // overlap. A bin centered slightly earlier must not displace that frame.
+      if (abs(position - latest.position) >= height / 3) {
+        val key = (latest.position + bin / 2).floorDiv(bin)
+        if (samples[key]?.sourceIndex != latest.sourceIndex) bridges[key] = latest
+      }
       latest = current
       if (abs(position - anchor.position) >= bin * 2) anchor = current
       retain(current)
@@ -135,9 +142,9 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       var confirmed = false
       for (view in retained) {
         val expected = shared - view.position
-        if (abs(expected) > height * 2 / 3) continue
+        if (abs(expected) > view.sample.maxTravel) continue
         checkActive()
-        val match = view.sample.offset(latest.sample) ?: continue
+        val match = view.sample.videoOffset(latest.sample) ?: continue
         if (abs(match - expected) > 3) throw ImportFailure()
         confirmed = true
       }
@@ -182,17 +189,20 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
           edgeSamples[edge] = current
         }
       }
-      while ((samples.size + edgeSamples.size + pauses.size + 6) * bytesPerView > budget) {
-        if (pauses.isEmpty()) throw ImportFailure()
-        pauses.remove(pauses.keys.first())
+      while ((samples.size + edgeSamples.size + pauses.size + bridges.size + 6) * bytesPerView > budget) {
+        when {
+          pauses.isNotEmpty() -> pauses.remove(pauses.keys.first())
+          bridges.isNotEmpty() -> bridges.remove(bridges.keys.first())
+          else -> throw ImportFailure()
+        }
       }
     }
 
     private fun locate(sample: RecordingSample): Int? {
-      val fromAnchor = anchor.sample.offset(sample)
+      val fromAnchor = anchor.sample.videoOffset(sample)
       if (fromAnchor != null) return anchor.position + fromAnchor
       if (latest !== anchor) {
-        val fromLatest = latest.sample.offset(sample)
+        val fromLatest = latest.sample.videoOffset(sample)
         if (fromLatest != null) return latest.position + fromLatest
       }
       // On a reversal or a return from another app the last frame can be
@@ -237,8 +247,16 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
     }
 
     private fun stored() =
-      (samples.values + edgeSamples.values + listOfNotNull(low, lowHold, high, highHold))
+      (samples.values + bridges.values + edgeSamples.values + listOfNotNull(low, lowHold, high, highHold))
         .distinctBy { it.sample.timeUs }
+
+    private fun rapidReturn(base: List<RecordingView>, distance: Int): Boolean {
+      if (latest.sample.timeUs - high.sample.timeUs !in 1L..100_000L) return false
+      if (base.none { high.sample.timeUs - it.sample.timeUs in 1L..100_000L &&
+          high.position - it.position >= height / 5 }) return false
+      val reverse = high.sample.videoOffset(latest.sample) ?: return false
+      return abs(reverse + distance) <= 1
+    }
 
     fun views(checkActive: () -> Unit, entered: Boolean): List<RecordingView> {
       val base = stored().sortedBy { it.position }
@@ -246,11 +264,12 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       val stops = pauses.values.sortedBy { it.position }
       val translucent = !layered && RecordingBands.translucent(stops, checkActive)
       val retained = if (layered || translucent) (base + stops).distinctBy { it.sample.timeUs } else base
-      // An elastic list briefly moves beyond its real endpoint. Only prefer
-      // the held position after a short uninterrupted return from a single
-      // peak. A deliberate revisit must keep the farthest covered content.
-      val rebound = returning && settledFrames >= 3 &&
-        high.position - latest.position in 2..height / 6 &&
+      // A compressed flick may end on the very first frame after the bounce.
+      // Without a hold, require both a rapid approach and a direct reverse
+      // match against the peak. Never remove rows containing new detail.
+      val overshoot = high.position - latest.position
+      val rebound = returning && overshoot in 2..height / 6 &&
+        (settledFrames >= 2 || rapidReturn(base, overshoot)) &&
         RecordingBands.emptyTail(base, high, latest)
       val endpoint = if (rebound) stops.lastOrNull { it.position == latest.position } ?: latest else high
       // A sheet settling into place can move a few pixels before any swipe.
@@ -271,8 +290,8 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
         for (i in result.lastIndex downTo max(0, result.size - 5)) {
           val prev = result[i]
           val distance = view.position - prev.position
-          if (distance > height * 2 / 3) break
-          val match = prev.sample.offset(view.sample) ?: continue
+          if (distance > prev.sample.maxTravel) break
+          val match = prev.sample.videoOffset(view.sample) ?: continue
           if (abs(match - distance) > 3) continue
           estimates += offsets[i] + prev.sample.refinedOffset(view.sample, match)
           if (estimates.size == 3) break

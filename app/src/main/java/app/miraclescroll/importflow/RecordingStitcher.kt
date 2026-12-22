@@ -51,11 +51,8 @@ internal object RecordingStitcher {
           checkNotNull(coroutineContext[kotlinx.coroutines.Job]), rejectedDecoder)
         val heap = Runtime.getRuntime().maxMemory()
         val track = RecordingTrack(minOf(32L shl 20, heap / 10), check)
-        var last: Long? = null
-        // Include the final sample even if recording stops mid-fling.
-        val intervalUs = 30_000L
-        decoder.read({ pts, remaining -> remaining <= intervalUs || last?.let { pts - it >= intervalUs } != false }) { sample, fraction ->
-          last = sample.timeUs
+        // During a flick a single intermediate frame may be the only overlap.
+        decoder.read({ _, _ -> true }) { sample, fraction ->
           track.observe(sample)
           progress(.58f * fraction)
         }

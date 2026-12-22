@@ -47,7 +47,7 @@ struct ImportReview: View {
                     ContentUnavailableView(input.video ? "Choose a recording" : "Choose screenshots",
                         systemImage: input.video ? "video" : "photo.stack",
                         description: Text(input.video
-                            ? "Use a screen recording with a steady vertical scroll."
+                            ? "Choose a recording of one page scrolling vertically."
                             : "Choose two or more overlapping screenshots. We’ll find the order."))
                         .listRowBackground(Color.clear)
                 } else if input.video {

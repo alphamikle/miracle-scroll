@@ -42,6 +42,27 @@ class RecordingMotionTest {
     fun repeated(offset: Int) = RecordingSample(10_000, 432, height,
       ByteArray(columns * height) { tile[(it + offset * columns) % tile.size] })
     assertNull(repeated(0).offset(repeated(15)))
+    assertNull(repeated(0).videoOffset(repeated(15)))
+    assertNull(frame(0, 0).videoOffset(frame(2100, 20_000)))
+  }
+
+  @Test fun oneMovingCardCannotConnectUnrelatedDocuments() {
+    val a = frame(0, 0)
+    val foreign = frame(2000, 33_333).luma.copyOf()
+    // Copy the same richly textured card, but nothing else, 400 rows up.
+    a.luma.copyInto(foreign, 180 * columns, 580 * columns, 680 * columns)
+    val b = RecordingSample(33_333, a.width, a.height, foreign)
+    assertNull(a.videoOffset(b))
+    assertNull(b.videoOffset(a))
+  }
+
+  @Test fun aCompressedFlickCanUseTheLastViewBeforeALargeJump() {
+    // 430 and 466 share one spatial bin. The earlier view has less than
+    // the minimum supported overlap with 1286, while the later one connects.
+    val positions = intArrayOf(0, 200, 430, 466, 1286, 1480, 1700)
+    val result = track(*positions).finish {}
+    assertEquals(1700, result.last().position)
+    for (view in result) assertEquals(positions[view.sourceIndex], view.position)
   }
 
   private fun track(vararg positions: Int): RecordingTrack {

@@ -56,6 +56,34 @@ class ImportPlannerTest {
     assertTrue(drawn.all { it })
   }
 
+  @Test fun fastFlicksUseSmallVerifiedOverlapsInBothDirections() {
+    val forward = listOf(0, 359, 729, 1082, 1449)
+    for (positions in listOf(forward, forward.reversed())) {
+      val frames = positions.mapIndexed { i, top -> sample(top, i * 16_667L) }
+      checkDrawing(ImportPlanner.recording(frames), frames, positions)
+    }
+  }
+
+  @Test fun anActualGapCannotBeBridgedByTheFixedBars() {
+    val positions = listOf(0, 290, 580, 1030, 1290, 1610)
+    val frames = positions.mapIndexed { i, top -> sample(top, i * 16_667L) }
+    assertFailsWith<ImportFailure> { ImportPlanner.recording(frames) }
+  }
+
+  @Test fun aNarrowOverlapDoesNotNeedToContainACompleteOutputTile() {
+    // The two viewports share rows 473..479. The moving range estimator
+    // reserves a safety margin on both sides, leaving just a few usable rows.
+    val positions = listOf(0, 405)
+    val frames = positions.mapIndexed { i, top -> sample(top, i * 33_333L) }
+    val views = frames.mapIndexed { i, frame -> RecordingView(frame, positions[i], sourceIndex = i) }
+    val mosaic = RecordingMosaic(views)
+    val plan = mosaic.plan {}
+    val patches = plan.values.flatten()
+    assertEquals(width * (height + 405), patches.sumOf { it.width * it.height })
+    assertTrue(plan.getValue(0).all { it.y + it.height <= height - footer })
+    assertTrue(plan.getValue(33_333).all { it.y - 405 >= header })
+  }
+
   @Test fun recordingStartsInMiddleAndReversesAcrossTheOrigin() {
     val tops = listOf(400, 560, 560, 408, 260, 85, 175, 315)
     val inputs = tops.mapIndexed { i, top -> sample(top, i * 35_007L) }

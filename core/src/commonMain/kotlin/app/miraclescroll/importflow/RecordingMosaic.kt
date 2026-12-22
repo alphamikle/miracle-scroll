@@ -128,18 +128,25 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     var first = 0
     var end = 0
     val total = views.last().position
-    for (y in 0 until height step step) {
+    var y = 0
+    while (y < height) {
       checkActive()
-      val h = min(step, height - y)
-      while (first < views.size) {
-        val pos = views[first].position
-        if (pos == total || y + h - 1 - pos <= body.last) break
-        first++
-      }
       while (end < views.size) {
         val pos = views[end].position
         if (pos != 0 && y - pos < body.first) break
         end++
+      }
+      // A narrow overlap can straddle the tile grid. End the strip at the
+      // last visible row instead of rejecting two genuinely connected views.
+      if (end == 0) throw ImportFailure()
+      val last = views[end - 1].position
+      val limit = if (last == total) height else last + body.last + 1
+      val h = min(step, limit - y)
+      if (h <= 0) throw ImportFailure()
+      while (first < views.size) {
+        val pos = views[first].position
+        if (pos == total || y + h - 1 - pos <= body.last) break
+        first++
       }
       if (first >= end) throw ImportFailure()
       val candidates = views.subList(first, end)
@@ -153,6 +160,7 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
         } while (column < owners.size && candidates[owners[column]] === view)
         proposals.getValue(view) += RecordingPatch(x, y, column * width / owners.size - x, h)
       }
+      y += h
     }
     return proposals.filterValues { it.isNotEmpty() }.mapKeys { it.key.sample.timeUs }
   }
@@ -227,8 +235,39 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     }
     // No consistent observation of most of this line, e.g. an overlay
     // spanning the entire overlap. Do not substitute a different document.
-    if (uncertain > owners.size * 2 / 3) throw ImportFailure()
+    if (uncertain > owners.size * 2 / 3 && !sameTexture(candidates, y, h)) throw ImportFailure()
     return owners
+  }
+
+  // High-rate recordings can have strong quantization noise. Only override
+  // the color veto if every view still agrees on detailed, signed texture.
+  private fun sameTexture(views: List<RecordingView>, y: Int, h: Int): Boolean {
+    val first = views.first()
+    val pixels = h * (RECORDING_COLUMNS - 1)
+    for (k in 1 until views.size) {
+      val other = views[k]
+      var left = 0L
+      var right = 0L
+      var dot = 0L
+      var error = 0L
+      for (row in y until y + h) {
+        val a = (row - first.position) * RECORDING_COLUMNS
+        val b = (row - other.position) * RECORDING_COLUMNS
+        for (x in 1 until RECORDING_COLUMNS) {
+          val u = first.sample.value(a + x)
+          val v = other.sample.value(b + x)
+          val du = u - first.sample.value(a + x - 1)
+          val dv = v - other.sample.value(b + x - 1)
+          left += du * du
+          right += dv * dv
+          dot += du * dv
+          error += (u - v) * (u - v)
+        }
+      }
+      if (error > pixels * 28L * 28 || min(left, right) < pixels * 32L * 32 ||
+          dot < .88 * kotlin.math.sqrt(left.toDouble() * right)) return false
+    }
+    return true
   }
 }
 

@@ -112,7 +112,12 @@ class RecordingSample @Throws(ImportFailure::class) constructor(
 
   /** Positive means that content moved up. Null is different from a measured hold. */
   @Throws(ImportFailure::class)
-  fun offset(next: RecordingSample, revisit: Boolean = false): Int? {
+  fun offset(next: RecordingSample, revisit: Boolean = false): Int? =
+    match(next, revisit, video = false)
+
+  internal fun videoOffset(next: RecordingSample): Int? = match(next, revisit = false, video = true)
+
+  private fun match(next: RecordingSample, revisit: Boolean, video: Boolean): Int? {
     if (width != next.width || height != next.height) throw ImportFailure()
     if (!revisit && identical(next)) return 0
     if (rows.size < 5) return null
@@ -136,7 +141,8 @@ class RecordingSample @Throws(ImportFailure::class) constructor(
     // A tie in the primary search must remain ambiguous.
     if (!revisit && fits.isEmpty()) {
       val edges = candidates.mapNotNull { contrastFit(next, it) }
-      val best = edges.maxByOrNull { it.score } ?: return null
+      val best = edges.maxByOrNull { it.score }
+        ?: return if (video) fastOffset(next) else null
       if (edges.any { abs(it.dy - best.dy) > 2 && it.score >= best.score * .80 }) return null
       return alignEdges(next, best.dy)
     }
@@ -148,6 +154,97 @@ class RecordingSample @Throws(ImportFailure::class) constructor(
         other.support > best.support * .48 && other.precision > .88) return null
     }
     return if (fits.any { abs(it.dy - best.dy) == 1 }) alignEdges(next, best.dy) else best.dy
+  }
+
+  // A fast swipe may leave just a narrow slice between the old footer and
+  // the new header. Compare signed strokes inside that slice in both directions.
+  // Do not use this fallback to resolve a tie or to relocate a distant revisit.
+  internal val maxTravel get() = height * 7 / 8
+
+  private fun fastOffset(next: RecordingSample): Int? {
+    val votes = displacementVotes(next, maxTravel)
+    val fits = mutableListOf<Fit>()
+    for (candidate in 0 until 16) {
+      var peak = 0
+      for (i in votes.indices) if (votes[i] > votes[peak]) peak = i
+      if (votes[peak] < 9) break
+      val dy = peak - maxTravel
+      votes[peak] = 0
+      if (abs(dy) < height / 12) continue
+      stripFit(next, dy)?.let { fits += it }
+    }
+    val best = fits.maxByOrNull { it.score } ?: return null
+    if (fits.any { abs(it.dy - best.dy) > 2 && it.score >= best.score * .75 }) return null
+    return best.dy
+  }
+
+  private fun stripFit(next: RecordingSample, dy: Int): Fit? {
+    val band = max(8, height / 96)
+    val start = max(0, dy) + band
+    val end = min(height, height + dy) - band - 2
+    var columns = 0L
+    var support = 0
+    var rows = 0
+    var matched = 0
+    var quality = 0.0
+    for (top in start until end step band) {
+      var left = 0L
+      var right = 0L
+      var dot = 0L
+      var mask = 0L
+      var hits = 0
+      var lines = 0
+      for (y in top until min(top + band, end)) {
+        val z = y - dy
+        var bits = up[y] or down[y] or next.up[z] or next.down[z]
+        var count = 0
+        while (bits != 0L) {
+          val x = bits.countTrailingZeroBits()
+          bits = bits and (bits - 1)
+          val i = y * RECORDING_COLUMNS + x
+          val j = z * RECORDING_COLUMNS + x
+          val a = (value(i + 2 * RECORDING_COLUMNS) - value(i)).coerceIn(-72, 72)
+          val b = (next.value(j + 2 * RECORDING_COLUMNS) - next.value(j)).coerceIn(-72, 72)
+          left += a * a
+          right += b * b
+          dot += a * b
+          if (a * b >= 800 && abs(value(i) - next.value(j)) <= 32 &&
+              abs(value(i) - next.value(i)) + abs(value(j) - next.value(j)) >= 24) {
+            mask = mask or (1L shl x)
+            count++
+          }
+        }
+        if (count >= 2) lines++
+        hits += min(count, 12)
+      }
+      if (lines < 2 || hits < 8 || dot <= 0) continue
+      val correlation = dot / kotlin.math.sqrt(left.toDouble() * right)
+      if (correlation < .78) continue
+      quality += hits * correlation
+      columns = columns or mask
+      support += hits
+      rows += lines
+      matched++
+    }
+    if (matched < 2 || rows < max(10, height / 120) || support < max(56, height / 22) ||
+        columns.countOneBits() < 14 || columns.countLeadingZeroBits() + columns.countTrailingZeroBits() > 36) return null
+    val precision = quality / support
+    if (precision < .85) return null
+    // A single matching card in otherwise unrelated pages is insufficient.
+    // Check the surrounding pixels as well, away from fixed screen edges.
+    val inset = min(height / 8, (height - abs(dy)) / 3)
+    val from = max(0, dy) + inset
+    val bottom = min(height, height + dy) - inset
+    var agreement = 0
+    for (y in from until bottom) {
+      val i = y * RECORDING_COLUMNS
+      val j = (y - dy) * RECORDING_COLUMNS
+      for (x in 0 until RECORDING_COLUMNS) {
+        if (abs(value(i + x) - next.value(j + x)) <= 28) agreement++
+      }
+    }
+    if (agreement * 2 < (bottom - from) * RECORDING_COLUMNS) return null
+    return Fit(dy, support, precision)
   }
 
   // A stroke can span two sample rows. Resolve neighboring peaks with the

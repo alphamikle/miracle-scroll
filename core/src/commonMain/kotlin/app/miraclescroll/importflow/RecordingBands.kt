@@ -23,6 +23,9 @@ object RecordingBands {
     val stride = RECORDING_COLUMNS
     val samples = references(views)
     var end = h
+    var strongest = samples.size * stride / 2
+    // On a short clip, texture on one row can win a bare majority. Prefer
+    // the most persistent separator across all the sampled positions.
     for (y in h * 3 / 4 until h - 2) {
       var positive = 0
       var negative = 0
@@ -32,9 +35,10 @@ object RecordingBands {
         if (d > 9) positive++
         if (d < -9) negative++
       }
-      if (max(positive, negative) * 2 > samples.size * stride) {
+      val support = max(positive, negative)
+      if (support > strongest) {
+        strongest = support
         end = y
-        break
       }
     }
     // A footer with the same fill as the document need not have a visible
@@ -62,8 +66,12 @@ object RecordingBands {
       }
       if (abs(c - held.sample.value(i)) <= 10 &&
           abs(a.value(i - 1) - held.sample.value(i - 1)) <= 10 &&
-          abs(a.value(i - stride) - held.sample.value(i - stride)) <= 10 &&
-          samples.count { (it.value(i) - it.value(neighbor)) * direction > 72 } * 2 > samples.size) continue
+          abs(a.value(i - stride) - held.sample.value(i - stride)) <= 10) {
+        // Sparse observations may show a faint screen-fixed decoration only
+        // at the two extremes. Strong strokes require additional witnesses.
+        if (max(horizontal, vertical) < 32 ||
+            samples.count { (it.value(i) - it.value(neighbor)) * direction > 72 } * 2 > samples.size) continue
+      }
       if (samples.count { abs(it.value(i) - c) <= 8 } * 4 < samples.size * 3) return false
     }
     return true
@@ -207,7 +215,11 @@ object RecordingBands {
   private fun gap(a: Node, b: Node, body: IntRange, matchRows: Boolean): Gap? {
     val h = a.quiet.size
     val delta = b.view.position - a.view.position
-    val inset = if (matchRows) h / 8 else h / 6
+    val inset = when {
+      delta > h * 3 / 5 -> h / 50
+      matchRows -> h / 8
+      else -> h / 6
+    }
     val end = min(body.last + 1, h - inset) - delta
     val first = maxOf(body.first, inset, (a.gap?.end ?: 0) - b.view.position + h / 12)
     val center = (first + end) / 2
@@ -284,7 +296,8 @@ object RecordingBands {
         check()
         val a = nodes[i]
         val delta = b.view.position - a.view.position
-        if (delta > height * 3 / 5) break
+        // Cross a short overlap only when there is no intermediate view.
+        if (delta > a.view.sample.maxTravel || (delta > height * 3 / 5 && j > i + 1)) break
         if (a.cost == Long.MAX_VALUE) continue
         val gap = gap(a, b, body, aligned) ?: continue
         // Prefer pauses, when touch indicators and fling artifacts are least

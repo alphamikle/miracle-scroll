@@ -43,6 +43,18 @@ class RecordingChromeTest {
     checkRecording(turn(4), peak, intervalUs = 33_333L, contentEnd = peak)
   }
 
+  @Test fun twoLastFramesCanConfirmABounceButCannotDiscardANewLine() {
+    val positions = approach + listOf(peak, bottom, bottom)
+    checkRecording(positions, bottom, intervalUs = 16_667L)
+    checkRecording(positions, peak, intervalUs = 16_667L, contentEnd = peak)
+  }
+
+  @Test fun aSingleReturnFrameAfterAFlickRequiresAnEmptyPeak() {
+    val positions = approach.dropLast(2) + listOf(peak, bottom)
+    checkRecording(positions, bottom, intervalUs = 33_333L)
+    checkRecording(positions, peak, intervalUs = 33_333L, contentEnd = peak)
+  }
+
   @Test fun sustainedVisitKeepsTheExtremeEvenWithBlankBottomPadding() {
     // Same frame count as the short plateau, but held for 600 ms.
     checkRecording(turn(4), peak, intervalUs = 200_000L)
