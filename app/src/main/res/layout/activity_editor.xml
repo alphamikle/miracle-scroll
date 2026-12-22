@@ -258,7 +258,7 @@
                 android:fontFeatureSettings="tnum"
                 android:gravity="center"
                 android:maxWidth="300dp"
-                android:minWidth="148dp"
+                android:minWidth="80dp"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="4dp"
                 android:text="@string/text_tool_pick"
@@ -277,6 +277,26 @@
                 android:contentDescription="@string/text_tool_redo"
                 android:scaleX="-1"
                 android:src="@drawable/text_tool_undo" />
+
+            <ImageButton
+                android:id="@+id/textToolReset"
+                style="@style/TextToolAction"
+                android:contentDescription="@string/text_tool_reset"
+                android:src="@drawable/text_tool_reset"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/textToolConfirm"
+                style="@style/EditorGlassButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="12dp"
+                android:text="@string/text_tool_confirm"
+                android:textColor="@android:color/white"
+                android:textSize="14sp"
+                android:visibility="gone"
+                app:backgroundTint="@color/editor_azure"
+                app:cornerRadius="22dp" />
 
             <ImageButton
                 android:id="@+id/textToolDone"

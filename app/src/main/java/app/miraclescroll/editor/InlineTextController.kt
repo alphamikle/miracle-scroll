@@ -1,5 +1,6 @@
 package app.miraclescroll.editor
 
+import android.graphics.Rect
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -16,6 +17,7 @@ import app.miraclescroll.editor.text.TextDocument
 import app.miraclescroll.editor.text.TextEdit
 import app.miraclescroll.editor.text.TextRenderer
 import app.miraclescroll.editor.text.TextTemplate
+import app.miraclescroll.editor.text.inkRect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +31,11 @@ import kotlin.math.floor
 /** Only keep the draft in memory. In particular, never put screenshot text or bitmaps in a Bundle. */
 internal class InlineTextState {
   class Draft(val template: TextTemplate, var text: String, var start: Int, var end: Int)
-  class Target(val x: Double, val y: Double)
+  enum class Phase { FINDING, ADJUSTING, READING }
+  data class Target(
+    val x: Double, val y: Double, val boundary: TextBoundary,
+    val phase: Phase = Phase.FINDING, val detected: TextTemplate? = null
+  )
 
   var source: String? = null
   var active = false
@@ -58,6 +64,8 @@ internal class InlineTextController(
   private val cropTools = activity.findViewById<View>(R.id.cropTools)
   private val actions = activity.findViewById<View>(R.id.textToolActions)
   private val cancel = activity.findViewById<View>(R.id.textToolCancel)
+  private val reset = activity.findViewById<View>(R.id.textToolReset)
+  private val confirm = activity.findViewById<View>(R.id.textToolConfirm)
   private val done = activity.findViewById<View>(R.id.textToolDone)
   private val undo = activity.findViewById<View>(R.id.textToolUndo)
   private val redo = activity.findViewById<View>(R.id.textToolRedo)
@@ -104,10 +112,26 @@ internal class InlineTextController(
         else -> leaveTool()
       }
     }
+    crop.textBoundary.onAdjust = { boundary ->
+      state.target?.let { adjust(it, boundary) }
+    }
+    reset.setOnClickListener {
+      val target = state.target ?: return@setOnClickListener
+      crop.textBoundary.release()
+      adjust(target, target.boundary.copy(box = target.boundary.initial))
+      revealBoundary()
+    }
+    confirm.setOnClickListener {
+      val target = state.target ?: return@setOnClickListener
+      if (ready && target.phase == InlineTextState.Phase.ADJUSTING) {
+        crop.textBoundary.release()
+        select(target.copy(phase = InlineTextState.Phase.READING))
+      }
+    }
     done.setOnClickListener { finishEditing() }
     undo.setOnClickListener { changeHistory(undoing = true) }
     redo.setOnClickListener { changeHistory(undoing = false) }
-    for (button in listOf(undo, redo, done)) button.tooltipText = button.contentDescription
+    for (button in listOf(undo, redo, done, reset)) button.tooltipText = button.contentDescription
 
     editor.crop = crop
     editor.onSelection = { start, end ->
@@ -189,6 +213,8 @@ internal class InlineTextController(
     lookup?.cancel()
     cancelPreview()
     crop.removeOnLayoutChangeListener(resize)
+    crop.textBoundary.onAdjust = null
+    crop.textBoundary.boundary = null
     crop.onTextTap = null
     crop.textLayer = null
     editor.onSelection = null
@@ -216,6 +242,7 @@ internal class InlineTextController(
     layer.highlightEdits = active
     editor.isEnabled = active
     if (!active) {
+      crop.textBoundary.boundary = null
       lookup?.cancel()
       cancelPreview()
       if (editor.template != null) {
@@ -261,11 +288,28 @@ internal class InlineTextController(
     if (col !in 0 until source.width || row !in 0 until source.height) return
     // An outside tap applies the change. A direct tap on another highlighted patch switches fields.
     if (draft != null && document.edits.none { it.template.bounds.contains(col, row) }) return
-    if (crop.selection?.keptRows.orEmpty().none { row in it.top until it.bottom }) {
+    val boundary = TextBoundary.at(source.width, crop.selection?.keptRows.orEmpty(), col, row)
+    if (boundary == null) {
       feedback(R.string.text_tool_removed)
       return
     }
-    select(InlineTextState.Target(x, y))
+    select(InlineTextState.Target(x, y, boundary))
+  }
+
+  private fun adjust(target: InlineTextState.Target, boundary: TextBoundary) {
+    lookup?.cancel()
+    state.target = target.copy(boundary = boundary, phase = InlineTextState.Phase.ADJUSTING)
+    refreshActions()
+  }
+
+  private fun revealBoundary() {
+    crop.doOnPreDraw {
+      val box = crop.textBoundary.boundary?.box ?: return@doOnPreDraw
+      val bounds = Rect(box.left, box.top, box.right, box.bottom)
+      val center = Rect(bounds.centerX(), bounds.centerY(), bounds.centerX() + 1, bounds.centerY() + 1)
+      crop.revealText(bounds, center)
+    }
+    crop.invalidate()
   }
 
   private fun select(target: InlineTextState.Target) {
@@ -273,26 +317,45 @@ internal class InlineTextController(
     lookup?.cancel()
     state.target = target
     refreshActions()
+    if (target.phase == InlineTextState.Phase.ADJUSTING) return
+    val finding = target.phase == InlineTextState.Phase.FINDING
+    val box = target.boundary.box
+    val area = Rect(box.left, box.top, box.right, box.bottom)
+    val cached = target.detected?.takeIf { target.boundary.unchanged && area.contains(it.bounds) }
+    if (!finding && cached == null && box.width.toLong() * box.height > 3_145_728L) {
+      selectionFailed(target, R.string.text_tool_smaller)
+      return
+    }
     val hasAccess = session.premiumAccess()
     lookup = activity.lifecycleScope.launch {
-      val draft = try {
-        val template = document.select(activity, source, target.x.toInt(), target.y.toInt(), hasAccess)
-        ensureActive()
-        if (!hasAccess()) return@launch
-        if (template == null) null else {
-          val text = document.currentText(template)
-          val offset = template.offsetAt(text, target.x, target.y)
-          InlineTextState.Draft(template, text, offset, offset)
-        }
+      val template = try {
+        if (finding) document.select(activity, source, target.x.toInt(), target.y.toInt(), hasAccess)
+        else cached ?: document.selectArea(activity, source, area, hasAccess)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
+        ensureActive()
         return@launch selectionFailed(target, R.string.text_tool_failed)
       } catch (_: OutOfMemoryError) {
+        ensureActive()
         return@launch selectionFailed(target, R.string.text_tool_failed)
       }
-      if (draft == null) return@launch selectionFailed(target, R.string.text_tool_miss)
-      if (state.target !== target || !ready) return@launch
+      ensureActive()
+      if (state.target !== target || !ready || !state.active || !hasAccess() || image !== source) return@launch
+      if (template == null) return@launch selectionFailed(target, R.string.text_tool_miss)
+      if (finding) {
+        val proposal = target.boundary.propose(template.bounds.inkRect())
+        state.target = target.copy(boundary = proposal, phase = InlineTextState.Phase.ADJUSTING, detected = template)
+        refreshActions()
+        revealBoundary()
+        return@launch
+      }
+      if (!area.contains(template.bounds) ||
+        crop.selection?.keptRows.orEmpty().none { box.top >= it.top && box.bottom <= it.bottom }
+      ) return@launch selectionFailed(target, R.string.text_tool_removed)
+      val text = document.currentText(template)
+      val offset = template.offsetAt(text, target.x, target.y)
+      val draft = InlineTextState.Draft(template, text, offset, offset)
       state.target = null
       state.draft = draft
       open(draft)
@@ -300,8 +363,8 @@ internal class InlineTextController(
   }
 
   private fun selectionFailed(target: InlineTextState.Target, message: Int) {
-    if (state.target !== target || !ready) return
-    state.target = null
+    if (state.target !== target || !ready || !state.active) return
+    state.target = target.copy(phase = InlineTextState.Phase.ADJUSTING)
     refreshActions()
     feedback(message, error = true)
   }
@@ -434,18 +497,28 @@ internal class InlineTextController(
 
   private fun refreshActions() {
     val editing = state.draft != null
-    val loading = state.target != null
+    val target = state.target
+    val loading = target != null && target.phase != InlineTextState.Phase.ADJUSTING
+    crop.textBoundary.boundary = target?.boundary
+    crop.invalidate()
     progress.isVisible = loading
-    undo.isVisible = !editing
-    redo.isVisible = !editing
+    reset.isVisible = target != null && !loading
+    confirm.isVisible = target != null && !loading
+    undo.isVisible = !editing && target == null
+    redo.isVisible = !editing && target == null
     undo.isEnabled = document.canUndo && !loading
     redo.isEnabled = document.canRedo && !loading
     undo.alpha = if (undo.isEnabled) 1f else .38f
     redo.alpha = if (redo.isEnabled) 1f else .38f
     done.isVisible = editing
-    cancel.contentDescription = activity.getString(if (editing || loading) R.string.text_tool_cancel else R.string.text_tool_exit)
+    cancel.contentDescription = activity.getString(if (editing || target != null) R.string.text_tool_cancel else R.string.text_tool_exit)
     cancel.tooltipText = cancel.contentDescription
-    if (!editing) feedback(if (loading) R.string.text_tool_searching else R.string.text_tool_pick)
+    if (!editing) feedback(when (target?.phase) {
+      InlineTextState.Phase.FINDING -> R.string.text_tool_searching
+      InlineTextState.Phase.ADJUSTING -> R.string.text_tool_adjust
+      InlineTextState.Phase.READING -> R.string.text_tool_reading
+      null -> R.string.text_tool_pick
+    })
   }
 
   private fun feedback(message: Int, error: Boolean = false) = feedback(activity.getString(message), error)

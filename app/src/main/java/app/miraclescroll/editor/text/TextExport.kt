@@ -13,9 +13,13 @@ internal fun exportedRegions(
 ): List<TextRegion> {
   val kept = CutoutGeometry.union(0, Int.MAX_VALUE, rows)
   if (kept.isEmpty()) return emptyList()
-  val next = regions.filterNot { region ->
-    edits.any { edit -> edit.erases(region) }
-  } + edits.mapNotNull { it.replacementRegion() }
+  // A resized selection paints over the previous edit. Apply the same ordering
+  // to the index, including an erasure that adds no replacement of its own.
+  val next = regions.toMutableList()
+  for (edit in edits) {
+    next.removeAll { edit.erases(it) }
+    edit.replacementRegion()?.let { next.add(it) }
+  }
   return next.mapNotNull { region ->
     var outputTop = topInset
     for (range in kept) {
@@ -29,7 +33,7 @@ internal fun exportedRegions(
 }
 
 /** Check actual erased or overdrawn pixels independently of word grouping. */
-private fun TextEdit.erases(region: TextRegion): Boolean {
+internal fun TextEdit.erases(region: TextRegion): Boolean {
   val original = template.region
   if (original == region) return true
   val patch = template.bounds
@@ -55,7 +59,7 @@ private fun TextEdit.erases(region: TextRegion): Boolean {
   }
 }
 
-private fun TextEdit.replacementRegion(): TextRegion? {
+internal fun TextEdit.replacementRegion(): TextRegion? {
   if (text.isBlank()) return null
   val t = template
   val layout = patchLayout(text, TextPaint(t.paint), t.layoutWidth, t.alignment, t.lineSpacing)

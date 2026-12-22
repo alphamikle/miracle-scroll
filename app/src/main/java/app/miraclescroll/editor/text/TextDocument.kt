@@ -3,6 +3,7 @@ package app.miraclescroll.editor.text
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.net.Uri
 import android.text.TextPaint
@@ -59,6 +60,8 @@ internal class TextDocument {
 
   fun commit(template: TextTemplate, text: String): Boolean {
     if (currentText(template) == text) return true
+    // A resized template was sampled from the composite. Its sparse pixels need
+    // the earlier layers beneath them, including any restoration outside its bounds.
     val next = edits.filterNot { it.template === template }.toMutableList()
     if (text != template.region.text) {
       if (!TextRenderer.fits(template, text)) return false
@@ -96,15 +99,17 @@ internal class TextDocument {
     metadata ?: CaptureTextStore.read(context, File(image.path), sourceUri, image.width, image.height, hasAccess)
       .also { if (hasAccess()) metadata = it }
 
-  private suspend fun RecognitionCache.match(source: Bitmap, area: Rect, region: TextRegion): TextTemplate? {
+  private suspend fun RecognitionCache.match(
+    source: Bitmap, area: Rect, region: TextRegion, clip: Rect
+  ): TextTemplate? {
     val corrected = if (region.captured) region.text else currencyGlyphs(region.text)
     // Compare the two renditions without capping both scores at the same OCR
     // confidence. Keep the original OCR confidence when displaying the warning.
     val optical = if (corrected == region.text) region else region.copy(confidence = 1f)
-    var template = TextRenderer.fit(source, area, optical, fonts) ?: return null
+    var template = TextRenderer.fit(source, area, optical, fonts, clip) ?: return null
     if (corrected != region.text) {
       if (template.fidelity < .995f) {
-        val alternate = TextRenderer.fit(source, area, optical.copy(text = corrected), fonts)
+        val alternate = TextRenderer.fit(source, area, optical.copy(text = corrected), fonts, clip)
         if (alternate != null && alternate.fidelity > template.fidelity + .005f) template = alternate
       }
       template = template.copy(region = region.copy(text = template.region.text),
@@ -127,7 +132,6 @@ internal class TextDocument {
     if (!hasAccess() || x !in 0 until image.width || y !in 0 until image.height) return null
     val existing = edits
     val cache = recognition
-    existing.lastOrNull { it.template.bounds.contains(x, y) }?.let { return it.template }
     val app = context.applicationContext
     return withContext(Dispatchers.Default) {
       selections.withLock {
@@ -135,15 +139,23 @@ internal class TextDocument {
         val index = cache.captured(app, image, hasAccess)
         if (!hasAccess()) return@withLock null
         val known = closestRegion(index, x, y)
-        if (known != null) {
-          existing.firstOrNull { it.template.region === known }?.let { return@withLock it.template }
+        // A captured line can extend past its fitted patch. Resolve that line
+        // before sampling the original pixels, even on a near miss.
+        if (known != null) existing.matchingEdit(known)?.let { return@withLock it }
+        if (known == null || known.lines.ifEmpty { listOf(known.bounds) }.none { it.contains(x, y) }) {
+          val direct = existing.indexOfLast { it.template.bounds.contains(x, y) }
+          if (direct >= 0) return@withLock existing.visibleTemplate(direct)
         }
         val area = sourceArea(image, x, y, known)
         val source = image.readArea(area) ?: return@withLock null
         try {
           ensureActive()
           if (known != null && area.contains(known.bounds)) {
-            cache.match(source, area, known)?.let { return@withLock it }
+            val clip = labelArea(known, index, area)
+            val bounds = Rect(known.bounds)
+            if (clip != null && bounds.intersect(clip)) {
+              cache.match(source, area, known.copy(bounds = bounds), clip)?.let { return@withLock it }
+            }
           }
           if (!hasAccess()) return@withLock null
           val regions = cache.tiles[area] ?: OcrEngine.recognize(app, source)
@@ -154,17 +166,68 @@ internal class TextDocument {
               if (cache.tiles.size >= 8) cache.tiles.remove(cache.tiles.keys.first())
               cache.tiles[area] = it
             }
-          val local = ocrBlock(source, regions, x - area.left, y - area.top) ?: return@withLock null
-          val recognized = local.translated(area.left, area.top)
+          val hit = closestRegion(regions, x - area.left, y - area.top) ?: return@withLock null
+          val clip = labelArea(hit, regions, Rect(0, 0, source.width, source.height)) ?: return@withLock null
+          clip.offset(area.left, area.top)
+          val recognized = hit.translated(area.left, area.top).copy(bounds = clip)
           val block = reconcileBlock(known, recognized, index) ?: return@withLock null
-          // Another tile may detect the same line with slightly different margins.
-          // Reuse its committed value rather than creating a competing second patch.
-          existing.firstOrNull { edit ->
-            edit.template.region.lines.any { line ->
-              block.lines.any { line.contains(it.centerX(), it.centerY()) && it.contains(line.centerX(), line.centerY()) }
+          existing.matchingEdit(block)?.let { return@withLock it }
+          cache.match(source, area, block, clip)
+        } finally {
+          source.recycle()
+        }
+      }
+    }
+  }
+
+  /** Never use a tile result or captured string for a user-drawn rectangle.
+   * Decode just those pixels, including the edits visible when Confirm was pressed.
+   */
+  suspend fun selectArea(
+    context: Context, image: LongScreenshotCropView.Image, area: Rect, hasAccess: () -> Boolean
+  ): TextTemplate? {
+    if (!hasAccess() || area.isEmpty || !Rect(0, 0, image.width, image.height).contains(area)) return null
+    val cache = recognition
+    val app = context.applicationContext
+    val existing = edits.filter { Rect.intersects(it.template.bounds, area) }
+    return withContext(Dispatchers.Default) {
+      selections.withLock {
+        if (!hasAccess()) return@withLock null
+        val source = image.readArea(area, mutable = existing.isNotEmpty()) ?: return@withLock null
+        try {
+          if (existing.isNotEmpty()) {
+            val canvas = Canvas(source)
+            canvas.translate(-area.left.toFloat(), -area.top.toFloat())
+            for (edit in existing) canvas.drawBitmap(edit.bitmap, null, edit.template.bounds, null)
+          }
+          ensureActive()
+          val regions = OcrEngine.recognize(app, source)
+          ensureActive()
+          if (!hasAccess()) return@withLock null
+          val hit = regions.minByOrNull {
+            val dx = it.bounds.exactCenterX() - source.width / 2f
+            val dy = it.bounds.exactCenterY() - source.height / 2f
+            dx * dx + dy * dy
+          } ?: return@withLock null
+          val local = ocrBlock(source, regions, hit.bounds.centerX(), hit.bounds.centerY()) ?: return@withLock null
+          val bounds = labelArea(local, regions, Rect(0, 0, source.width, source.height), useFullArea = true)
+            ?: return@withLock null
+          bounds.offset(area.left, area.top)
+          val recognized = local.translated(area.left, area.top)
+          val index = cache.captured(app, image, hasAccess)
+          if (!hasAccess()) return@withLock null
+          val fields = index.filter { field ->
+            field.lines.ifEmpty { listOf(field.bounds) }.any { line ->
+              recognized.lines.any { Rect.intersects(it, line) }
             }
-          }?.let { return@withLock it.template }
-          cache.match(source, area, block)
+          }
+          if (fields.size > 1) return@withLock null
+          val field = fields.singleOrNull()
+          if (field != null && !bounds.intersect(field.bounds)) return@withLock null
+          if (recognized.lines.any { !bounds.contains(it) }) return@withLock null
+          val block = recognized.copy(bounds = bounds, maxLength = field?.maxLength ?: -1,
+            maxLines = field?.maxLines ?: -1)
+          cache.match(source, area, block, bounds)
         } finally {
           source.recycle()
         }
@@ -194,6 +257,30 @@ internal class TextDocument {
       // Best effort only, especially for images near the device memory limit.
     }
   }
+}
+
+/** Match the original ink, never two patches merely sharing padding. */
+private fun List<TextEdit>.matchingEdit(region: TextRegion): TextTemplate? {
+  val guides = region.lines.ifEmpty { listOf(region.bounds) }
+  val index = indexOfLast { edit ->
+    val original = edit.template.region
+    original.lines.ifEmpty { listOf(original.bounds) }.any { line ->
+      guides.any { line.contains(it.centerX(), it.centerY()) && it.contains(line.centerX(), line.centerY()) }
+    } || edit.erases(region)
+  }
+  return if (index < 0) null else visibleTemplate(index)
+}
+
+/** Follow later edits even when the tap landed in an older patch's wider margin. */
+private fun List<TextEdit>.visibleTemplate(index: Int): TextTemplate {
+  var current = this[index]
+  for (i in index + 1 until size) {
+    val later = this[i]
+    if (!Rect.intersects(current.template.bounds, later.template.bounds)) continue
+    val visible = current.replacementRegion() ?: continue
+    if (later.erases(visible)) current = later
+  }
+  return current.template
 }
 
 /** A cropped OCR result cannot safely represent just part of a longer field. */
@@ -294,13 +381,26 @@ private fun sourceArea(image: LongScreenshotCropView.Image, x: Int, y: Int, know
   return Rect(left, top, left + width, top + height)
 }
 
-private fun LongScreenshotCropView.Image.readArea(area: Rect): Bitmap? {
+private fun LongScreenshotCropView.Image.readArea(area: Rect, mutable: Boolean = false): Bitmap? {
   if (previewSample == 1) {
     val result = Bitmap.createBitmap(preview, area.left, area.top, area.width(), area.height())
     // createBitmap can return the original for a full-size immutable subset.
-    return if (result === preview) preview.copy(Bitmap.Config.ARGB_8888, false) else result
+    if (result !== preview && (!mutable || result.isMutable)) return result
+    return try {
+      result.copy(Bitmap.Config.ARGB_8888, mutable)
+    } finally {
+      if (result !== preview) result.recycle()
+    }
   }
   return withRegionDecoder(this) { decoder ->
-    decoder.decodeRegion(area, BitmapFactory.Options().apply { inScaled = false })
+    val region = decoder.decodeRegion(area, BitmapFactory.Options().apply {
+      inScaled = false
+      inMutable = mutable
+    }) ?: return@withRegionDecoder null
+    if (!mutable || region.isMutable) region else try {
+      region.copy(Bitmap.Config.ARGB_8888, true)
+    } finally {
+      region.recycle()
+    }
   }
 }

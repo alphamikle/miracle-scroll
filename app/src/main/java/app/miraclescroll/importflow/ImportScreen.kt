@@ -50,8 +50,7 @@ internal fun ImportScreen(model: ImportModel, pick: () -> Unit, close: () -> Uni
   val state = model.state.collectAsStateWithLifecycle().value
   val view = LocalView.current
   val exit = {
-    model.cancel()
-    close()
+    if (model.requestClose()) close()
   }
   BackHandler(onBack = exit)
   DisposableEffect(view, state.busy) {

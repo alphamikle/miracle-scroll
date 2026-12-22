@@ -212,6 +212,11 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
     }
   }
 
+  fun requestClose(): Boolean {
+    cancel()
+    return state.value.phase != ImportPhase.Committing
+  }
+
   fun cancel() {
     val current = state.value
     val task = work

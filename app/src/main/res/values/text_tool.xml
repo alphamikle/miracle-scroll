@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="text_tool">Text</string>
-    <string name="text_tool_pick">Tap text to edit</string>
+    <string name="text_tool_pick">Tap text to select</string>
+    <string name="text_tool_adjust">Drag edges · Pinch to zoom</string>
+    <string name="text_tool_reset">Reset text area</string>
+    <string name="text_tool_confirm">Confirm</string>
+    <string name="text_tool_reading">Reading area…</string>
+    <string name="text_tool_smaller">Select a smaller area</string>
     <string name="text_tool_exit">Close text tool</string>
     <string name="text_tool_cancel">Cancel text change</string>
     <string name="text_tool_apply">Apply text change</string>
@@ -10,8 +15,8 @@
     <string name="text_tool_canvas">Screenshot text</string>
     <string name="text_tool_edit_here">Edit text here</string>
     <string name="text_tool_searching">Finding text…</string>
-    <string name="text_tool_miss">No text found here. Try another line.</string>
-    <string name="text_tool_failed">Couldn’t read this text. Try again.</string>
+    <string name="text_tool_miss">No text found. Adjust the box.</string>
+    <string name="text_tool_failed">Adjust the box and retry.</string>
     <string name="text_tool_removed">This area is cut out.</string>
     <string name="text_tool_editing">Editing text</string>
     <string name="text_tool_approximate">Style may differ</string>

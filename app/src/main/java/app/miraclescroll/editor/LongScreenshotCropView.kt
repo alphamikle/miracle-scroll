@@ -186,6 +186,8 @@ class LongScreenshotCropView @JvmOverloads constructor(
   private val lightInk = context.getColor(R.color.crop_handle_light)
   private val activeGrip = context.getColor(R.color.editor_azure)
 
+  internal val textBoundary = TextBoundaryOverlay(resources.displayMetrics.density, activeGrip)
+
   private data class Drag(val cutoutId: Int?, val edge: Edge?, val row: Int, val y: Float, val scale: Double) {
     var locked: Int? = null
   }
@@ -661,7 +663,10 @@ class LongScreenshotCropView @JvmOverloads constructor(
     }
     if (active != null) overlay.fill(canvas, active.id, viewY(active.top), viewY(active.bottom), true)
     badges.clear()
-    if (onTextTap != null) return
+    if (onTextTap != null) {
+      textBoundary.draw(canvas, imageRect, left, top, scale)
+      return
+    }
     if (active != null || selectedEdge != Edge.TOP) drawEdge(canvas, first, false, Edge.TOP)
     if (active != null || selectedEdge != Edge.BOTTOM) drawEdge(canvas, end, false, Edge.BOTTOM)
     for (cut in cutouts) {
@@ -843,9 +848,11 @@ class LongScreenshotCropView @JvmOverloads constructor(
     }
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
       tappingText = onTextTap != null
+      if (tappingText) textBoundary.down(event, left, top, scale)
       pendingBadge = if (tappingText) null else badges.action(event.x, event.y)
     }
-    if (event.pointerCount > 1) {
+    if (event.pointerCount > 1 && event.actionMasked != MotionEvent.ACTION_CANCEL) {
+      textBoundary.release()
       pendingBadge = null
       tappingText = false
     }
@@ -880,7 +887,7 @@ class LongScreenshotCropView @JvmOverloads constructor(
       }
       MotionEvent.ACTION_MOVE -> if (event.pointerCount == 1) {
         // Keep the original DOWN as the reference until the finger actually pans.
-        if (tappingText) return true
+        if (tappingText || textBoundary.move(event)) return true
         val target = drag
         if (target == null) panBy(lastX - event.x, lastY - event.y)
         lastX = event.x
@@ -897,6 +904,8 @@ class LongScreenshotCropView @JvmOverloads constructor(
         trackFocus(event, pan = false, skip = event.actionIndex)
       }
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        if (!tappingText && event.actionMasked == MotionEvent.ACTION_UP) textBoundary.move(event)
+        textBoundary.release(cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL)
         if (event.actionMasked == MotionEvent.ACTION_UP && event.rawY != lastDragScreenY) drag?.let { dragTo(it, event.rawY) }
         endDrag()
         parent?.requestDisallowInterceptTouchEvent(false)

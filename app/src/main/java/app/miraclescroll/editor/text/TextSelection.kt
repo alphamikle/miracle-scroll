@@ -8,15 +8,19 @@ import kotlin.math.abs
 internal fun closestRegion(regions: List<TextRegion>, x: Int, y: Int): TextRegion? {
   var best: TextRegion? = null
   var cost = Float.POSITIVE_INFINITY
+  var direct = false
   for (region in regions) {
     val lines = region.lines.ifEmpty { listOf(region.bounds) }
     for (box in lines) {
-      val dx = maxOf(box.left - x, x - box.right, 0)
-      val dy = maxOf(box.top - y, y - box.bottom, 0)
+      val inside = box.contains(x, y)
+      if (direct && !inside) continue
+      val dx = maxOf(box.left - x, x - box.right + 1, 0)
+      val dy = maxOf(box.top - y, y - box.bottom + 1, 0)
       val reach = (box.height() / 2).coerceIn(8, 36)
       if (dx > reach || dy > reach) continue
       val distance = dx + 2f * dy + abs(y - box.exactCenterY()) * .08f + box.width() * .0001f
-      if (distance < cost) {
+      if (inside && !direct || distance < cost) {
+        direct = inside
         best = region
         cost = distance
       }
@@ -128,4 +132,31 @@ internal fun ocrBlock(bitmap: Bitmap, regions: List<TextRegion>, x: Int, y: Int)
   val separator = if (isCentered && guides.all { it.width() < legal.width() * .6 }) "\n" else " "
   return hit.copy(text = lines.joinToString(separator) { it.text }, bounds = legal, lines = guides,
     confidence = lines.minOf { it.confidence })
+}
+
+/** Bound both the available width and the restoration margins by nearby labels.
+ * Use the nearest line on a tap. A larger paragraph can be selected explicitly.
+ */
+internal fun labelArea(
+  hit: TextRegion, regions: List<TextRegion>, image: Rect, useFullArea: Boolean = false
+): Rect? {
+  val ink = Rect(hit.lines.firstOrNull() ?: hit.bounds)
+  hit.lines.forEach { ink.union(it) }
+  val pad = ((hit.lines.firstOrNull() ?: ink).height() / 2).coerceIn(6, 64)
+  val box = if (useFullArea) Rect(image) else Rect(ink).apply { inset(-pad, -pad) }
+  if (!box.intersect(image)) return null
+  for (other in regions) {
+    if (other === hit || (useFullArea && other.bounds in hit.lines)) continue
+    for (line in other.lines.ifEmpty { listOf(other.bounds) }) {
+      if (!Rect.intersects(box, line)) continue
+      when {
+        line.bottom <= ink.top -> box.top = line.bottom
+        line.top >= ink.bottom -> box.bottom = line.top
+        line.right <= ink.left -> box.left = line.right
+        line.left >= ink.right -> box.right = line.left
+        else -> return null
+      }
+    }
+  }
+  return box.takeIf { it.contains(ink) }
 }

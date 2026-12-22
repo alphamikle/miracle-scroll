@@ -12,11 +12,12 @@ import kotlinx.coroutines.ensureActive
 
 internal object TextRenderer {
   suspend fun fit(
-    bitmap: Bitmap, area: Rect, region: TextRegion, previous: List<TextPaint> = emptyList()
+    bitmap: Bitmap, area: Rect, region: TextRegion, previous: List<TextPaint> = emptyList(),
+    clip: Rect = area
   ): TextTemplate? {
     val context = currentCoroutineContext()
     context.ensureActive()
-    val sample = InkSample.read(bitmap, area, region, context) ?: return null
+    val sample = InkSample.read(bitmap, area, region, context, clip) ?: return null
     val plan = fitLayout(sample, region, context, previous) ?: return null
     val patch = Rect(plan.rect).apply { offset(sample.frame.left, sample.frame.top) }
     val restore = InkRestore(sample, plan)
