@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.miraclescroll.R
+import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.billing.PremiumManager
 import app.miraclescroll.gallery.GalleryActivity
 import app.miraclescroll.ui.theme.MiracleScrollTheme
@@ -77,7 +78,7 @@ class ScrollVideoActivity : ComponentActivity() {
             }
             is VideoExport.Share -> if (model.consume(result)) {
               val file = result.movie
-              if (file != null && !model.premium.value) {
+              if (file != null && !PremiumManager.access.canExportVideo) {
                 file.delete()
                 VideoActions.allowVideo(this@ScrollVideoActivity, userTap = false)
               } else {
@@ -105,11 +106,6 @@ class ScrollVideoActivity : ComponentActivity() {
       }
     }
   }
-
-  override fun onResume() {
-    super.onResume()
-
-  }
 }
 
 private fun Context.screenFrame(): FrameSize {
@@ -122,7 +118,8 @@ private fun VideoScreen(
   host: ScrollVideoActivity, model: ScrollVideoModel, initial: Uri?, sharing: Boolean
 ) {
   var uri by rememberSaveable { mutableStateOf(initial) }
-  val premium by model.premium.collectAsStateWithLifecycle()
+  val entitled by model.premium.collectAsStateWithLifecycle()
+  val premium = AccessPolicy(entitled).canExportVideo
   val picker = rememberLauncherForActivityResult(StartActivityForResult()) { result ->
     if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let { chosen ->
       if (VideoActions.allowVideo(host, userTap = false)) {

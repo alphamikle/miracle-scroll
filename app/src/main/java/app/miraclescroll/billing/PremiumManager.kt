@@ -1,11 +1,20 @@
 package app.miraclescroll.billing
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import android.app.Activity
+import android.app.Application
+import android.content.Intent
+import app.miraclescroll.licensing.AccessPolicy
+import kotlinx.coroutines.flow.StateFlow
 
-/** Every installation has every feature, including offline and on first launch. */
 object PremiumManager {
-  const val ALL_FEATURES = true
-  val isPremium = MutableStateFlow(ALL_FEATURES).asStateFlow()
-  fun isPremiumSync() = ALL_FEATURES
+  internal fun initialize(app: Application) = PremiumProvider.initialize(app)
+
+  val isPremium: StateFlow<Boolean> get() = PremiumProvider.isPremium
+  fun isPremiumSync(): Boolean = isPremium.value
+  val access: AccessPolicy get() = AccessPolicy(isPremiumSync())
+  internal val defaultWatermarkEnabled get() = PremiumProvider.defaultWatermarkEnabled
+
+  fun open(activity: Activity) {
+    activity.startActivity(Intent(activity, CommunityActivity::class.java))
+  }
 }

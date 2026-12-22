@@ -32,6 +32,7 @@ import androidx.lifecycle.viewModelScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import app.miraclescroll.R
 import app.miraclescroll.billing.PremiumManager
+import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.editor.text.CaptureTextStore
 import app.miraclescroll.editor.text.TextDocument
 import app.miraclescroll.util.FinalImageExporter
@@ -254,7 +255,7 @@ class EditorActivity : ComponentActivity() {
 
   private fun syncEditAccess() {
     session.syncPremiumAccess()
-    crop.setCutoutsEnabled(premium.value && !session.cutoutReviewRequired)
+    crop.setCutoutsEnabled(PremiumManager.access.canCut && !session.cutoutReviewRequired)
   }
 
   private fun reviewIfNeeded() {
@@ -430,7 +431,7 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
   var cutoutReviewRequired = false
   private var indexing: Job? = null
   private val revocations = AtomicLong()
-  private var lastGrant = premium.value
+  private var lastGrant = PremiumManager.access.canEditText
 
   init {
     viewModelScope.launch {
@@ -439,12 +440,13 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
   }
 
   fun syncPremiumAccess() {
-    val granted = premium.value
+    val access = PremiumManager.access
+    if (!access.canCut && hasCutouts) cutoutReviewRequired = true
+    val granted = access.canEditText
     val previousGrant = lastGrant
     lastGrant = granted
     if (granted) return
     if (previousGrant) revocations.incrementAndGet()
-    if (hasCutouts) cutoutReviewRequired = true
     if (!previousGrant && !textState.active && document.edits.isEmpty() && !document.canRedo) return
     if (textState.hasDraftChanges(document) || document.edits.isNotEmpty()) textState.requiresReview = true
     textState.active = false
@@ -453,10 +455,12 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
     document.clear()
   }
 
-  fun premiumAccess(): () -> Boolean {
-    val grantAtStart = premium.value
+  fun premiumAccess(): () -> Boolean = accessGuard { it.canEditText }
+
+  private fun accessGuard(allowed: (AccessPolicy) -> Boolean): () -> Boolean {
+    val grantAtStart = allowed(PremiumManager.access)
     val revision = revocations.get()
-    return { grantAtStart && premium.value && revocations.get() == revision }
+    return { grantAtStart && allowed(PremiumManager.access) && revocations.get() == revision }
   }
 
   fun openGallery(uri: Uri) {
@@ -554,6 +558,7 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
     if (current.exporting || current.result != null || textState.requiresReview || cutoutReviewRequired) return
     val edits = document.edits
     val stillGranted = premiumAccess()
+    val canCut = accessGuard { it.canCut }
     mutableState.value = current.copy(exporting = true)
     viewModelScope.launch {
       // Release the native scan strip before allocating the export bitmap.
@@ -564,9 +569,9 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
       val exportContext = coroutineContext
       val checkActive: () -> Unit = {
         exportContext.ensureActive()
-        if (!stillGranted()) {
-          if (edits.isNotEmpty()) throw ExportAccessChanged(R.string.text_premium_export_blocked)
-          if (crop.usesCutouts) throw ExportAccessChanged(R.string.crop_cutout_access_changed)
+        if (edits.isNotEmpty() && !stillGranted()) throw ExportAccessChanged(R.string.text_premium_export_blocked)
+        if (crop.usesCutouts && !canCut()) {
+          throw ExportAccessChanged(R.string.crop_cutout_access_changed)
         }
       }
       val result = try {

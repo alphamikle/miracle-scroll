@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.core.graphics.ColorUtils
 import app.miraclescroll.util.StitchRows
+import app.miraclescroll.util.asPixelBuffer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.math.abs
@@ -36,7 +37,7 @@ internal class ScreenshotBands(
         val bitmap = ImportEngine.decode(context, uri)
         try {
           if (bitmap.width != width || bitmap.height != height ||
-            !StitchRows.read(bitmap, 0, width, 1, check).whole.contentEquals(rows[index])) throw ImportFailure(index)
+            !StitchRows.read(bitmap.asPixelBuffer(), 0, width, 1, check).whole.contentEquals(rows[index])) throw ImportFailure(index)
           margin?.collect(index, bitmap)
           val cut = cuts.getOrNull(index - 1)
           val start = cut?.after ?: 0
@@ -146,57 +147,5 @@ internal class ScreenshotBands(
       abs((a shr 16 and 255) - (b shr 16 and 255)) <= tolerance &&
       abs((a shr 8 and 255) - (b shr 8 and 255)) <= tolerance &&
       abs((a and 255) - (b and 255)) <= tolerance
-
-    // Change sources only inside shared whitespace. Keep all foreground
-    // pixels at their original resolution, including compressed text.
-    fun quiet(a: RecordingSample, y: Int): Boolean {
-      val stride = RECORDING_COLUMNS
-      for (x in 2 until stride - 2) {
-        val i = y * stride + x
-        if (abs(a.value(i) - a.value(i + 2 * stride)) > 14 ||
-            abs(a.value(i) - a.value(i - 2 * stride)) > 14 ||
-            abs(a.value(i) - a.value(i - 1)) > 28) return false
-      }
-      return true
-    }
-
-    // A marked break is only available by explicit request. The clean
-    // margins remove partial rows behind the fixed header and footer.
-    fun breakBetween(a: RecordingSample, b: RecordingSample): ScreenshotCut? {
-      val h = a.height
-      fun space(frame: RecordingSample, range: IntRange, last: Boolean): Int? {
-        var start = range.first
-        var best: Int? = null
-        for (y in range) {
-          if (y != range.last && quiet(frame, y)) continue
-          if (y - start >= maxOf(6, h / 100)) {
-            best = (start + y) / 2
-            if (!last) break
-          }
-          start = y + 1
-        }
-        return best
-      }
-      return ScreenshotCut(space(a, h * 4 / 5..h * 91 / 100, true) ?: return null,
-        space(b, h * 4 / 25..h / 4, false) ?: return null, 0)
-    }
-
-    fun cut(a: RecordingSample, b: RecordingSample, shift: Int): ScreenshotCut? {
-      val h = a.height
-      val first = h * 4 / 25
-      val end = h - h / 10 - shift
-      var start = first
-      var best: ScreenshotCut? = null
-      for (y in first..end) {
-        if (y < end && quiet(a, y + shift) && quiet(b, y)) continue
-        val pad = maxOf(1, h / 600)
-        val length = y - start - 2 * pad
-        if (length >= maxOf(4, h / 240) && length > (best?.fade ?: 0)) {
-          best = ScreenshotCut(start + shift + pad, start + pad, length)
-        }
-        start = y + 1
-      }
-      return best
-    }
   }
 }

@@ -35,7 +35,7 @@ class CaptureConsentActivity : ComponentActivity() {
     if (launched) return
     MaterialAlertDialogBuilder(this)
       .setTitle("Allow screen capture and scrolling?")
-      .setMessage("Miracle Scroll uses Android’s Accessibility Service to take screenshots and scroll for you. While enabled, it uses recent taps, focus and scrolling to locate the right area. It captures the screen only when you request it. Your screen may contain private information.\n\nThis edition also saves visible text and its position privately on this device for text editing. Screen content is processed on your device and isn’t sent to us. Saved images go to your gallery. You choose what to share.\n\nYou can turn the service off in Accessibility settings. Importing images and recordings works without it.")
+      .setMessage("Miracle Scroll uses Android’s Accessibility Service to take screenshots and scroll for you. While enabled, it uses recent taps, focus and scrolling to locate the right area. It captures the screen only when you request it. Your screen may contain private information.\n\nWhen text editing is unlocked, Miracle Scroll also saves visible text and its position privately on this device for editing. Screen content is processed on your device and isn’t sent to us. Saved images go to your gallery. You choose what to share.\n\nYou can turn the service off in Accessibility settings. Importing images and recordings works without it.")
       .setNegativeButton("Not now") { _, _ -> finish() }
       .setOnCancelListener { finish() }
       .setPositiveButton("Agree and continue") { _, _ ->

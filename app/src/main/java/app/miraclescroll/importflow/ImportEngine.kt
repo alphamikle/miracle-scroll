@@ -16,7 +16,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-internal class ImportFailure(val pair: Int? = null) : Exception()
 
 /** Propagate cancellation even when the worker is waiting for a remote provider. */
 internal fun Context.openImport(uri: Uri, owner: Job): android.content.res.AssetFileDescriptor {
@@ -38,6 +37,7 @@ internal object ImportEngine {
     val sources = uris.distinct()
     if (sources.any { it.scheme != "content" } ||
       (if (recording) sources.size != 1 else sources.size < 2)) throw ImportFailure()
+    if (!recording) checkCount(sources.size)
     val job = currentCoroutineContext()
     val report = { value: Float -> job.ensureActive(); progress(value * .93f) }
     var result: Bitmap? = null
@@ -64,6 +64,7 @@ internal object ImportEngine {
     val owner = checkNotNull(currentCoroutineContext()[Job])
     val source = ImageDecoder.createSource(java.util.concurrent.Callable { context.openImport(uri, owner) })
     return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+      context.checkScreenshotHeight(info.size.height)
       if (info.size.width.toLong() * info.size.height > 48_000_000L || info.isAnimated) throw ImportFailure()
       decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
       decoder.setOnPartialImageListener { false }
@@ -74,6 +75,7 @@ internal object ImportEngine {
     context: Context, sources: List<Uri>, order: ScreenshotOrder? = null,
     manual: Boolean = false, report: (Float) -> Unit
   ): Bitmap {
+    checkCount(sources.size)
     val plan = when {
       manual -> try {
         ScreenshotOrder.resolve(context, sources).takeIf { it.pages == sources }

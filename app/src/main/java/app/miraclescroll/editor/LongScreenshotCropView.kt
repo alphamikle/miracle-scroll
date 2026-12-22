@@ -115,9 +115,10 @@ class LongScreenshotCropView @JvmOverloads constructor(
     val width: Int, val height: Int, val top: Int, val bottom: Int, val signatureHeight: Int,
     private val cutouts: List<Cutout> = emptyList()
   ) {
-    val keptRows: List<CropRows> = CutoutGeometry.kept(top, bottom, cutouts)
-    val keptHeight: Int = keptRows.sumOf { it.height }
-    val outputHeight: Long get() = if (keptHeight == 0) 0L else keptHeight.toLong() + signatureHeight
+    private val plan = CropPlan(top, bottom, cutouts, signatureHeight)
+    val keptRows: List<CropRows> get() = plan.keptRows
+    val keptHeight: Int get() = plan.keptHeight
+    val outputHeight: Long get() = plan.outputHeight
     fun trim(edge: Edge): Int = if (edge == Edge.TOP) top else height - bottom
   }
 
@@ -374,19 +375,7 @@ class LongScreenshotCropView @JvmOverloads constructor(
         }
       }
     }
-    val span = end - start
-    val size = maxOf(span / 8, (dp(48f) / scale).roundToInt()).coerceIn(1, maxOf(1, span / 5))
-    val gaps = CutoutGeometry.kept(start, end, cutouts)
-    val center = start + span / 2.0
-    val gap = gaps.filter { it.height >= size }.minByOrNull { abs(it.top + it.height / 2.0 - center) }
-      ?: gaps.maxByOrNull { it.height }
-    if (gap != null) {
-      val length = minOf(size, gap.height)
-      val row = gap.top + (gap.height - length) / 2
-      return Cutout(id, row, row + length)
-    }
-    val offset = ((span - size).toLong() * (2 * id + 1) / (2 * CutoutGeometry.MAX_CUTOUTS)).toInt()
-    return Cutout(id, start + offset, start + offset + size)
+    return CutoutGeometry.place(id, start, end, (dp(48f) / scale).roundToInt(), cutouts)
   }
 
   internal fun selectCutout(id: Int, edge: Edge = Edge.TOP) {
@@ -429,10 +418,8 @@ class LongScreenshotCropView @JvmOverloads constructor(
     get() = if (selectedCutoutId == null) selectedEdge == Edge.TOP else selectedEdge == Edge.BOTTOM
 
   private fun clampBoundary(row: Long, cut: Cutout?, edge: Edge): Int {
-    val start = cut?.top ?: cropTop
-    val end = cut?.bottom ?: cropBottom
-    return if (edge == Edge.TOP) row.coerceIn(0L, (end - 1).toLong()).toInt()
-    else row.coerceIn((start + 1).toLong(), checkNotNull(image).height.toLong()).toInt()
+    return CutoutGeometry.clampBoundary(row, edge == Edge.TOP, cut?.top ?: cropTop,
+      cut?.bottom ?: cropBottom, checkNotNull(image).height)
   }
 
   private fun nudgedRow(delta: Int): Int {
@@ -835,10 +822,9 @@ class LongScreenshotCropView @JvmOverloads constructor(
       moveBoundary(snapBoundary(target, row, cut, target.edge), reveal = false)
       showMagnifier(brief = false)
     } else if (cut != null) {
-      val length = cut.bottom - cut.top
-      val start = row.coerceIn(0, source.height - length)
-      if (start != cut.top) {
-        replaceCutout(cut.copy(top = start, bottom = start + length))
+      val moved = cut.movedTo(row, source.height)
+      if (moved.top != cut.top) {
+        replaceCutout(moved)
         cropChanged()
       }
     }

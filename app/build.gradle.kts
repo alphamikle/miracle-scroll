@@ -4,12 +4,30 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val store = providers.gradleProperty("store").getOrElse("community")
+require(store in setOf("community", "play")) { "Unknown store: $store" }
+val play = store == "play"
+val provider = rootProject.file("premium/" + (if (play) "google-play" else "community") + "/src/main")
+require(provider.resolve("java").isDirectory) { "Missing provider for $store" }
+val packageId = if (play) "com.indieloper.miraclescroll" else "app.miraclescroll"
+val isolated = providers.gradleProperty("isolated").orNull == "true"
+
 android {
+    sourceSets.getByName("main") {
+        java.srcDir(provider.resolve("java"))
+        res.srcDir(provider.resolve("res"))
+    }
+    if (play) sourceSets.getByName("androidTest").java.setSrcDirs(listOf(provider.resolve("../androidTest/java")))
+
+    for (variant in listOf("debug", "release")) {
+        sourceSets.getByName(variant).manifest.srcFile(provider.resolve("AndroidManifest.xml"))
+    }
     namespace = "app.miraclescroll"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.miraclescroll"
+        applicationId = packageId
+        resValue("string", "shortcut_package", packageId)
         minSdk = 30
         targetSdk = 36
         resourceConfigurations += listOf("en")
@@ -38,6 +56,10 @@ android {
         debug {
             isMinifyEnabled = false
             versionNameSuffix = "-debug"
+            if (isolated) {
+                applicationIdSuffix = ".portcheck"
+                resValue("string", "shortcut_package", "$packageId.portcheck")
+            }
         }
     }
     compileOptions {
@@ -53,6 +75,8 @@ android {
 }
 
 dependencies {
+    implementation(project(":core"))
+    if (play) implementation("com.android.billingclient:billing-ktx:8.3.0")
 
     implementation(libs.androidx.core.ktx)
     implementation("androidx.core:core-splashscreen:1.0.1")

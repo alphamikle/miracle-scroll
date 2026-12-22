@@ -1,6 +1,8 @@
 package app.miraclescroll.importflow
 
+import android.content.Intent
 import android.net.Uri
+import app.miraclescroll.billing.CommunityActivity
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -125,14 +127,27 @@ internal fun ImportScreen(model: ImportModel, pick: () -> Unit, close: () -> Uni
   }
   state.error?.let { error ->
     val dismiss = { model.error(null) }
+    val context = LocalContext.current
     AlertDialog(
       onDismissRequest = dismiss,
-      title = { Text(stringResource(R.string.import_error_title)) },
+      title = { Text(stringResource(if (error.premium) R.string.limit_title else R.string.import_error_title)) },
       text = {
         val pair = error.pair
-        Text(if (pair == null) stringResource(error.message) else stringResource(error.message, pair, pair + 1))
+        Text(when {
+          error.maxHeight != null -> stringResource(error.message, error.maxHeight)
+          pair != null -> stringResource(error.message, pair, pair + 1)
+          else -> stringResource(error.message)
+        })
       },
-      confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(android.R.string.ok)) } }
+      dismissButton = {
+        if (error.premium) TextButton(onClick = dismiss) { Text(stringResource(android.R.string.cancel)) }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          dismiss()
+          if (error.premium) context.startActivity(Intent(context, CommunityActivity::class.java))
+        }) { Text(stringResource(if (error.premium) R.string.limit_premium else android.R.string.ok)) }
+      }
     )
   }
 }

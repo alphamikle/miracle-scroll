@@ -25,7 +25,7 @@ internal object TextRenderer {
       plan.x, plan.y, plan.layout.width, plan.maxLines, plan.spacing, 0f)
     val reconstructed = render(template, region.text)
     val fitted = try {
-      compare(template, plan, sample, restore, reconstructed)
+      compare(template, plan, restore, reconstructed)
     } finally {
       reconstructed.recycle()
     }
@@ -102,81 +102,26 @@ internal object TextRenderer {
     }
   }
 
-  /** Score original vs reconstructed RGB over ink energy, so adding white space to
-   * the field cannot inflate the score. This happens before any source pixel reuse. */
   private fun compare(
-    template: TextTemplate, plan: FontLayout, sample: InkSample, restore: InkRestore, patch: Bitmap
+    template: TextTemplate, plan: FontLayout, restore: InkRestore, patch: Bitmap
   ): TextTemplate {
     val w = patch.width
     val h = patch.height
     val predicted = IntArray(w * h)
     patch.getPixels(predicted, 0, w, 0, 0, w, h)
-    var error = 0L
-    var energy = 0L
-    var different = 0
-    for (y in 0 until h) {
-      val row = (plan.rect.top + y) * sample.width + plan.rect.left
-      for (x in 0 until w) {
-        val i = y * w + x
-        val original = sample.pixels[row + x]
-        val paper = restore.pixels[i]
-        val actual = predicted[i]
-        if (original == paper && actual == paper) continue
-        if (original != actual) different++
-        error += inkDistance(original, actual)
-        energy += maxOf(inkDistance(original, paper), inkDistance(actual, paper))
-      }
-    }
-    var fidelity = (1f - error.toFloat() / maxOf(1L, energy)).coerceIn(0f, 1f)
-    fidelity = minOf(fidelity, plan.score, template.region.confidence.coerceIn(0f, 1f))
-    if (restore.textured || sample.contrast < 45 || plan.layout.lineCount != plan.detectedLines) {
-      fidelity = minOf(fidelity, .85f)
-    }
-    val paint = if (different in 1..65536 && plan.score > .85f) {
-      val indices = IntArray(different)
-      val colors = IntArray(different)
-      var n = 0
-      for (i in predicted.indices) {
-        val row = plan.rect.top + i / w
-        val original = sample.pixels[row * sample.width + plan.rect.left + i % w]
-        if (predicted[i] != original) {
-          indices[n] = i
-          colors[n++] = original
-        }
-      }
-      SampledPaint(template.paint, columns(predicted, w), indices, colors)
-    } else template.paint
-    return template.copy(paint = paint, fidelity = fidelity)
+    val match = restore.background.compare(predicted, template.region.confidence,
+      plan.layout.lineCount == plan.detectedLines)
+    val paint = match.corrections?.let { SampledPaint(template.paint, it) } ?: template.paint
+    return template.copy(paint = paint, fidelity = match.fidelity)
   }
 
-  private fun columns(pixels: IntArray, width: Int): IntArray {
-    val hash = IntArray(width)
-    for (i in pixels.indices) {
-      val x = i % width
-      hash[x] = hash[x] * 31 + pixels[i]
-    }
-    return hash
-  }
-
-  /** Sparse software-raster differences live only as long as this template.
-   * Keep measured pixels on unchanged runs, with a guard at each changed glyph. */
-  private class SampledPaint(
-    paint: TextPaint, private val original: IntArray, private val indices: IntArray, private val colors: IntArray
-  ) : TextPaint(paint) {
+  private class SampledPaint(paint: TextPaint, private val corrections: InkCorrections) : TextPaint(paint) {
     fun preserve(patch: Bitmap) {
       val w = patch.width
       val h = patch.height
       val pixels = IntArray(w * h)
       patch.getPixels(pixels, 0, w, 0, 0, w, h)
-      val current = columns(pixels, w)
-      val changed = IntArray(w + 1)
-      for (x in 0 until w) changed[x + 1] = changed[x] + if (current[x] == original[x]) 0 else 1
-      val guard = maxOf(2, (textSize * .25f).toInt())
-      for (k in indices.indices) {
-        val i = indices[k]
-        val x = i % w
-        if (changed[maxOf(0, x - guard)] == changed[minOf(w, x + guard + 1)]) pixels[i] = colors[k]
-      }
+      corrections.preserve(pixels, textSize)
       patch.setPixels(pixels, 0, w, 0, 0, w, h)
     }
   }

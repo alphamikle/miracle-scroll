@@ -2,5 +2,6 @@
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.kotlin.android) apply false
+    kotlin("multiplatform") version libs.versions.kotlin.get() apply false
     alias(libs.plugins.kotlin.compose) apply false
 }

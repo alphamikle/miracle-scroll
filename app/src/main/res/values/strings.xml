@@ -1,5 +1,4 @@
 <resources>
-    <string name="app_name">Miracle Scroll Community</string>
     <string name="brand_name">Miracle Scroll</string>
 
     <!-- Permissions -->
@@ -10,7 +9,6 @@
     <string name="permission_media_projection">Screen Capture Permission</string>
     <string name="permission_media_projection_desc">Required to capture screen content</string>
     <string name="permission_accessibility">Accessibility Service</string>
-    <string name="permission_accessibility_desc">Captures and scrolls the screen on request. With your capture consent, it also saves visible text and its position on this device for editing.</string>
 
 
     <!-- Permission Status -->
@@ -38,7 +36,6 @@
     <string name="overlay_edit">Edit</string>
     <string name="overlay_cancel">Cancel</string>
     <string name="overlay_ended">Ended</string>
-    <string name="overlay_buy_premium">Community edition</string>
 
     <!-- Editor -->
     <string name="editor_title">Image Editor</string>
@@ -57,14 +54,12 @@
     <string name="editor_open_failed">Failed to open editor</string>
 
     <!-- Accessibility Service -->
-    <string name="accessibility_service_description">After you consent to capture, this service takes screenshots and scrolls the page on request. It also saves visible text and its position on this device for editing.</string>
 
     <!-- Messages -->
     <string name="msg_all_permissions_granted">All permissions granted! Tap Start Service to begin.</string>
     <string name="msg_service_started">Screenshot service started</string>
     <string name="msg_screenshot_saved">Screenshot saved to gallery</string>
     <string name="msg_screenshot_cancelled">Screenshot cancelled</string>
-    <string name="toast_premium_only">Included in this edition</string>
     <string name="toast_already_premium">You already have premium access</string>
     <string name="toast_scroll_limit_reached">Scroll limit reached</string>
 
@@ -80,7 +75,6 @@
     <string name="setting_precise_stitching_desc">Check more of the overlap when matching frames</string>
 
     <!-- Quick Settings Tile -->
-    <string name="qs_tile_label">Miracle Scroll Community</string>
 
     <!-- App Shortcut -->
     <string name="shortcut_capture_short">Long Screenshot</string>

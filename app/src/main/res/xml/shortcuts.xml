@@ -8,7 +8,7 @@
         android:shortcutLongLabel="@string/shortcut_capture_long">
         <intent
             android:action="app.miraclescroll.EXTERNAL_CAPTURE"
-            android:targetPackage="app.miraclescroll"
+            android:targetPackage="@string/shortcut_package"
             android:targetClass="app.miraclescroll.external.ExternalCaptureTriggerActivity" />
     </shortcut>
 </shortcuts>

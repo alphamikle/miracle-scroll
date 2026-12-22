@@ -127,7 +127,7 @@
 
         <activity android:name=".external.TrustedCaptureActivity"
             android:exported="false" android:excludeFromRecents="true" android:noHistory="true"
-            android:taskAffinity="app.miraclescroll.capture"
+            android:taskAffinity="${applicationId}.capture"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
             android:name=".external.ExternalCaptureTriggerActivity"
@@ -136,7 +136,7 @@
             android:noHistory="true"
             android:finishOnTaskLaunch="true"
             android:launchMode="singleTask"
-            android:taskAffinity="app.miraclescroll.capture"
+            android:taskAffinity="${applicationId}.capture"
             android:theme="@style/Theme.MiracleScroll.CapturePrompt">
             <intent-filter>
                 <action android:name="app.miraclescroll.EXTERNAL_CAPTURE" />
@@ -168,13 +168,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <!-- Purchase / Paywall Activity -->
+
         <activity
             android:name=".billing.CommunityActivity"
             android:exported="false"
             android:theme="@style/Theme.MiracleScroll" />
-
-
 
         <!-- FileProvider for sharing images from cache -->
         <provider

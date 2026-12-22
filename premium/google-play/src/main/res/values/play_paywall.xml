@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="paywall_title">Premium</string>
+    <string name="paywall_lifetime">Lifetime Premium</string>
+    <string name="paywall_active">Lifetime Premium is active</string>
+    <string name="paywall_once">One payment. Lifetime access.</string>
+    <string name="paywall_text_edits">Edit text in screenshots</string>
+    <string name="paywall_cutouts">Cut out up to five sections</string>
+    <string name="paywall_video">Create, save, and share scrolling videos</string>
+    <string name="paywall_unlimited">Capture with unlimited fragments</string>
+    <string name="paywall_imports">Unlimited imports for screenshots and recordings</string>
+    <string name="paywall_scroll">Adjust the scroll distance</string>
+    <string name="paywall_export">Customize or turn off watermarks</string>
+    <string name="paywall_buy">Buy for %1$s</string>
+    <string name="paywall_loading">Getting the price from Google Play…</string>
+    <string name="paywall_offline">The Google Play price is currently unavailable.</string>
+    <string name="paywall_retry">Check price again</string>
+    <string name="paywall_checkout">Opening Google Play…</string>
+    <string name="paywall_pending">Google Play is waiting for payment. Premium unlocks once payment completes.</string>
+    <string name="paywall_price_changed">The Google Play price changed. Check the updated price before buying.</string>
+    <string name="paywall_purchase_failed">Google Play couldn’t complete checkout. Try again or restore a previous purchase.</string>
+    <string name="paywall_restore">Restore purchases</string>
+    <string name="paywall_restoring">Checking Google Play for a purchase…</string>
+    <string name="paywall_restored">Lifetime Premium restored.</string>
+    <string name="paywall_no_purchase">Google Play found no Lifetime Premium purchase.</string>
+    <string name="paywall_restore_failed">Couldn’t check purchases with Google Play. Try again.</string>
+</resources>

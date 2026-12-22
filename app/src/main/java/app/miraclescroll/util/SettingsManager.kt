@@ -2,6 +2,7 @@ package app.miraclescroll.util
 
 import android.content.Context
 import android.content.SharedPreferences
+import app.miraclescroll.billing.PremiumManager
 
 /**
  * Manager for screenshot settings stored in SharedPreferences.
@@ -40,8 +41,6 @@ object SettingsManager {
   const val MIN_SETTLE_DELAY_MS = 120L
   const val DEFAULT_SETTLE_DELAY = 150L
 
-  const val DEFAULT_SCROLL_LIMIT = 5
-
   private fun getPrefs(context: Context): SharedPreferences {
     return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   }
@@ -50,6 +49,7 @@ object SettingsManager {
    * Get countdown duration before starting screenshot capture (in seconds).
    */
   fun getCountdownSeconds(context: Context): Int {
+    if (!PremiumManager.access.canAdjustScroll) return DEFAULT_COUNTDOWN_SECONDS
     return getPrefs(context).getInt(KEY_COUNTDOWN_SECONDS, DEFAULT_COUNTDOWN_SECONDS)
   }
 
@@ -57,6 +57,7 @@ object SettingsManager {
    * Set countdown duration before starting screenshot capture (in seconds).
    */
   fun setCountdownSeconds(context: Context, seconds: Int) {
+    if (!PremiumManager.access.canAdjustScroll) return
     getPrefs(context).edit().putInt(KEY_COUNTDOWN_SECONDS, seconds).apply()
   }
 
@@ -71,6 +72,7 @@ object SettingsManager {
    * Get scroll shift distance as a percentage of the scrollable area.
    */
   fun getScrollShiftPercent(context: Context): Int {
+    if (!PremiumManager.access.canAdjustScroll) return DEFAULT_SCROLL_SHIFT_PERCENT
     return getPrefs(context).getInt(KEY_SCROLL_SHIFT_PERCENT, DEFAULT_SCROLL_SHIFT_PERCENT)
   }
 
@@ -78,6 +80,7 @@ object SettingsManager {
    * Set scroll shift distance as percentage of screen height.
    */
   fun setScrollShiftPercent(context: Context, percent: Int) {
+    if (!PremiumManager.access.canAdjustScroll) return
     getPrefs(context).edit().putInt(KEY_SCROLL_SHIFT_PERCENT, percent).apply()
   }
 
@@ -96,10 +99,12 @@ object SettingsManager {
    * Maximum percentage of the viewport to check for a fixed footer.
    */
   fun getFooterHeightPercent(context: Context): Int {
+    if (!PremiumManager.access.canAdjustScroll) return DEFAULT_FOOTER_HEIGHT_PERCENT
     return getPrefs(context).getInt(KEY_FOOTER_HEIGHT_PERCENT, DEFAULT_FOOTER_HEIGHT_PERCENT)
   }
 
   fun setFooterHeightPercent(context: Context, percent: Int) {
+    if (!PremiumManager.access.canAdjustScroll) return
     getPrefs(context).edit().putInt(KEY_FOOTER_HEIGHT_PERCENT, percent).apply()
   }
 
@@ -147,11 +152,8 @@ object SettingsManager {
     getPrefs(context).edit().putLong(KEY_NOFLING_MICRO_BACK_MS, durationMs).apply()
   }
 
-  /**
-   * The Community edition starts with watermarks disabled.
-   */
   fun getWatermarkEnabled(context: Context): Boolean {
-    return getPrefs(context).getBoolean(KEY_WATERMARK_ENABLED, false)
+    return getPrefs(context).getBoolean(KEY_WATERMARK_ENABLED, PremiumManager.defaultWatermarkEnabled)
   }
 
   /**

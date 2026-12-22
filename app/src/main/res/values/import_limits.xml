@@ -1,0 +1,7 @@
+<resources>
+    <string name="limit_title">Unlock longer imports</string>
+    <string name="limit_premium">View Premium</string>
+    <string name="limit_count">Choose up to five screenshots at a time, or unlock Premium to include more.</string>
+    <string name="limit_height">One screenshot is taller than the free limit of %1$d pixels on this device. Choose a shorter image or unlock Premium.</string>
+    <string name="limit_duration">Choose a recording up to five seconds long, or unlock Premium to use longer videos.</string>
+</resources>

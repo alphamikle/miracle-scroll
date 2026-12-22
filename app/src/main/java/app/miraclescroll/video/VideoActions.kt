@@ -7,15 +7,22 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.core.content.FileProvider
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.snackbar.Snackbar
 import app.miraclescroll.R
+import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.billing.PremiumManager
 import app.miraclescroll.gallery.GalleryStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -43,8 +50,46 @@ internal object VideoActions {
     context.startActivity(intent)
   }
 
-  @Suppress("UNUSED_PARAMETER")
-  internal fun allowVideo(host: ComponentActivity, userTap: Boolean = true) = PremiumManager.ALL_FEATURES
+  // Anchor to the caller so the original action remains available for a second tap.
+  private val noticeTag = Any()
+
+  internal fun allowVideo(host: ComponentActivity, userTap: Boolean = true): Boolean {
+    if (PremiumManager.access.canExportVideo) return true
+    val parent = host.findViewById<View>(android.R.id.content)
+    val visible = parent.findViewWithTag<View>(noticeTag)
+    if (visible?.isShown == true) {
+      if (userTap) visible.performClick()
+      return false
+    }
+    val bar = Snackbar.make(parent, R.string.video_premium_message, 3500).setTextMaxLines(4)
+    val observer = object : DefaultLifecycleObserver {
+      override fun onPause(owner: LifecycleOwner) = bar.dismiss()
+    }
+    host.lifecycle.addObserver(observer)
+    val restored = host.lifecycleScope.launch {
+      PremiumManager.isPremium.first { AccessPolicy(it).canExportVideo }
+      bar.dismiss()
+    }
+    bar.addCallback(object : Snackbar.Callback() {
+      override fun onDismissed(snackbar: Snackbar, event: Int) {
+        host.lifecycle.removeObserver(observer)
+        restored.cancel()
+      }
+    })
+    var opening = false
+    val buy = View.OnClickListener {
+      bar.dismiss()
+      if (!opening && !PremiumManager.access.canExportVideo && !host.isFinishing) {
+        opening = true
+        PremiumManager.open(host)
+      }
+    }
+    bar.setAction(R.string.video_premium_action, buy)
+    bar.view.tag = noticeTag
+    bar.view.setOnClickListener(buy)
+    bar.show()
+    return false
+  }
 
   // Match the internal cache root from file_paths.xml, never the external cache or a gallery URI.
   internal fun isPrivateCapture(context: Context, uri: Uri): Boolean {

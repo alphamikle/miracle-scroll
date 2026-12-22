@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Miracle Scroll</string>
+    <string name="permission_accessibility_desc">Captures and scrolls the screen on request. With Premium and your capture consent, it also saves visible text and its position on this device for editing.</string>
+    <string name="overlay_buy_premium">Buy Premium</string>
+    <string name="accessibility_service_description">After you consent to capture, this service takes screenshots and scrolls the page on request. With Premium, it also saves visible text and its position on this device for editing.</string>
+    <string name="toast_premium_only">Premium Feature Only</string>
+    <string name="qs_tile_label">Miracle Scroll</string>
+    <string name="home_premium_active">Premium active</string>
+    <string name="home_accessibility_detail">The service captures and scrolls the page when you ask. After you consent to capture, Premium also saves visible text and its position on this device for editing. Open Accessibility settings, choose %1$s and turn on the service.</string>
+</resources>

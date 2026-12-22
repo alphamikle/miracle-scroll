@@ -48,17 +48,20 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.miraclescroll.R
+import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.util.SettingsManager
 import kotlin.math.roundToInt
 
 @Composable
 internal fun HomeSettings(premium: Boolean, refresh: Int, onPremium: () -> Unit) {
   val context = LocalContext.current
-  val watermark = remember(refresh, premium) { if (premium) WatermarkStore.read(context) else null }
-  var countdown by remember(refresh) { mutableIntStateOf(SettingsManager.getCountdownSeconds(context)) }
+  val access = AccessPolicy(premium)
+  val customizable = access.canCustomizeWatermark
+  val watermark = remember(refresh, customizable) { if (customizable) WatermarkStore.read(context) else null }
+  var countdown by remember(refresh, access.canAdjustScroll) { mutableIntStateOf(SettingsManager.getCountdownSeconds(context)) }
   var autoSave by remember(refresh) { mutableIntStateOf(SettingsManager.getAutoSaveSeconds(context)) }
-  var distance by remember(refresh) { mutableIntStateOf(SettingsManager.getScrollShiftPercent(context)) }
-  var footer by remember(refresh) { mutableIntStateOf(SettingsManager.getFooterHeightPercent(context)) }
+  var distance by remember(refresh, access.canAdjustScroll) { mutableIntStateOf(SettingsManager.getScrollShiftPercent(context)) }
+  var footer by remember(refresh, access.canAdjustScroll) { mutableIntStateOf(SettingsManager.getFooterHeightPercent(context)) }
   var advanced by rememberSaveable { mutableStateOf(false) }
   val footerSummary = stringResource(R.string.home_footer_value, footer)
 
@@ -81,16 +84,16 @@ internal fun HomeSettings(premium: Boolean, refresh: Int, onPremium: () -> Unit)
         else -> stringResource(R.string.wm_both_edges)
       }
       HomeRow(
-        if (premium) Icons.Outlined.BrandingWatermark else Icons.Outlined.Lock,
-        stringResource(R.string.home_watermark), modifier = if (premium) Modifier else locked, description = summary
+        if (customizable) Icons.Outlined.BrandingWatermark else Icons.Outlined.Lock,
+        stringResource(R.string.home_watermark), modifier = if (customizable) Modifier else locked, description = summary
       ) {
-        if (premium) context.startActivity(Intent(context, WatermarkActivity::class.java)) else onPremium()
+        if (customizable) context.startActivity(Intent(context, WatermarkActivity::class.java)) else onPremium()
       }
-      if (!premium) {
+      access.captureLimit?.let { limit ->
         GroupDivider()
         HomeRow(
           Icons.Outlined.Lock, stringResource(R.string.home_capture_length), modifier = locked,
-          description = stringResource(R.string.wm_free_limit, SettingsManager.DEFAULT_SCROLL_LIMIT)
+          description = stringResource(R.string.wm_free_limit, limit)
         ) { onPremium() }
       }
     }
@@ -107,7 +110,7 @@ internal fun HomeSettings(premium: Boolean, refresh: Int, onPremium: () -> Unit)
       GroupDivider()
       NumberSetting(
         title = stringResource(R.string.home_countdown), summary = pluralStringResource(R.plurals.home_seconds, countdown, countdown),
-        value = countdown, range = 1..5, step = 1, editable = premium
+        value = countdown, range = 1..5, step = 1, editable = access.canAdjustScroll
       ) { seconds ->
         countdown = seconds
         SettingsManager.setCountdownSeconds(context, seconds)
@@ -115,7 +118,7 @@ internal fun HomeSettings(premium: Boolean, refresh: Int, onPremium: () -> Unit)
       GroupDivider()
       NumberSetting(
         title = stringResource(R.string.home_scroll_distance), summary = stringResource(R.string.home_scroll_value, distance),
-        value = distance, range = 25..75, step = 5, editable = premium, percentage = true
+        value = distance, range = 25..75, step = 5, editable = access.canAdjustScroll, percentage = true
       ) { percent ->
         distance = percent
         SettingsManager.setScrollShiftPercent(context, percent)
@@ -131,7 +134,7 @@ internal fun HomeSettings(premium: Boolean, refresh: Int, onPremium: () -> Unit)
           GroupDivider()
           NumberSetting(
             title = stringResource(R.string.home_footer), summary = footerSummary,
-            value = footer, range = 10..45, step = 5, editable = premium, percentage = true
+            value = footer, range = 10..45, step = 5, editable = access.canAdjustScroll, percentage = true
           ) { percent ->
             footer = percent
             SettingsManager.setFooterHeightPercent(context, percent)

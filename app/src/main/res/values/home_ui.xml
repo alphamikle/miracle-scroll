@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="home_premium">Premium</string>
-    <string name="home_premium_active">All features</string>
     <string name="home_expanded">Expanded</string>
     <string name="home_collapsed">Collapsed</string>
     <string name="home_close">Close</string>
@@ -17,7 +16,6 @@
     <string name="home_accessibility_disabled">Disabled</string>
     <string name="home_accessibility_disconnected">Enabled, currently disconnected</string>
     <string name="home_accessibility_connected">Connected</string>
-    <string name="home_accessibility_detail">The service captures and scrolls the page when you ask. After you consent to capture, this edition also saves visible text and its position on this device for editing. Open Accessibility settings, choose %1$s and turn on the service.</string>
     <string name="home_accessibility_reconnect">If the service stays disconnected, open Accessibility settings and turn %1$s off and back on.</string>
     <string name="home_accessibility_settings">Open Accessibility settings</string>
     <string name="home_overlay_completed">Floating controls are now allowed.</string>

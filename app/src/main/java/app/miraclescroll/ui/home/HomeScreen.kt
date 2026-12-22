@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.miraclescroll.R
+import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.editor.EditorCaptureSource
 import app.miraclescroll.model.AccessibilityServiceState
 import kotlinx.coroutines.Dispatchers
@@ -130,7 +131,7 @@ internal fun HomeScreen(
           }
         }
         HomeGallery()
-        CreationTools(premium)
+        CreationTools(AccessPolicy(premium).canExportVideo)
         if (access.ready) CaptureSetup(access, onRefresh)
         LaunchMethods(access.notifications, shortcutPinned, onNotifications, onRefresh,
           if (needsLauncher) LaunchGroup.Shortcut else LaunchGroup.All, access.tileInstalled)

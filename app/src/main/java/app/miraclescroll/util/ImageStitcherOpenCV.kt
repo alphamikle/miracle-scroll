@@ -14,19 +14,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.math.roundToInt
 
-/** Opaque client-window pixels for the measured status area, starting at display (0, 0). */
-internal class StatusBarSample(val width: Int, val height: Int, pixels: IntArray) {
-  private val colors = if (width > 0 && height > 0 && width.toLong() * height == pixels.size.toLong()) {
-    pixels.copyOf().takeIf { copy -> copy.all { it ushr 24 == 255 } }
-  } else null
-
-  fun fits(frame: Bitmap): Boolean = colors != null && width == frame.width && height < frame.height
-
-  fun copyClientRows(destination: IntArray, at: Int, y: Int, count: Int) {
-    val bottom = minOf(y + count, height)
-    if (y < bottom) colors?.copyInto(destination, at, y * width, bottom * width)
-  }
-}
+private typealias Frame = StitchFrame<BitmapPixelBuffer>
+private val Frame.bitmap: Bitmap get() = pixels.bitmap
 
 /** Accumulates exact screenshot rows for one capture session. */
 class ImageStitcherOpenCV @JvmOverloads constructor(
@@ -36,27 +25,12 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
   private val lock = Any()
   private val strips = mutableListOf<Bitmap>()
   private val captureText = CaptureTextMap()
-  private var stripRows = 0
   private var latest: Frame? = null
   private var thumbnail: Bitmap? = null
   private var thumbnailProfile: WatermarkProfile? = null
   private var frameNumber = 0
   private val memoryManager = this.context.getSystemService(ActivityManager::class.java)
   private val memoryInfo = ActivityManager.MemoryInfo()
-
-  // The last viewport provides the matching reference and the pending output tail, including
-  // its bottom panel. Only rows before the next viewport's suffix are committed as a strip.
-  private data class Frame(
-    val bitmap: Bitmap,
-    val bounds: Rect?,
-    val body: StitchBody,
-    val firstOutputRow: Int,
-    val signatures: StitchRows?,
-    val statusBarSample: StatusBarSample?,
-    val hasScrollNode: Boolean,
-    var motion: FrameMotion? = null,
-    var blendedRows: Int = 0
-  )
 
   override suspend fun addFrame(
     frame: Bitmap,
@@ -72,31 +46,33 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
     val jobContext = currentCoroutineContext()
     val checkActive = { jobContext.ensureActive() }
     return synchronized(lock) {
-      checkActive()
+      var converted: Bitmap? = null
       val result = try {
-        val status = statusBarSample?.takeIf { it.fits(frame) }
-        val previous = latest
-        val animated = motion != null || previous?.motion != null
-        val primary = if (animated && previous != null && previous.bounds == (scrollBounds ?: windowBounds) &&
-            previous.bitmap.width == frame.width && previous.bitmap.height == frame.height &&
-            previous.body.top >= 0 && previous.body.bottom <= frame.height &&
-            frame.config == Bitmap.Config.ARGB_8888 && (previous.bounds == null ||
-              (previous.bounds.left == 0 && previous.bounds.right == frame.width))) {
-          appendLayered(previous, frame, status, checkActive, motion)
-        } else append(frame, expectedShift, scrollBounds, windowBounds, status, panelBoundsKnown, checkActive)
-        if (!animated && primary == StitchResult.Uncertain && previous != null && scrollBounds != null &&
-            previous.hasScrollNode && !panelBoundsKnown && previous.bounds == scrollBounds &&
-            scrollBounds.left == 0 && scrollBounds.right == frame.width &&
-            previous.bitmap.height == frame.height && frame.config == Bitmap.Config.ARGB_8888) {
-          appendLayered(previous, frame, status, checkActive)
-        } else primary
+        val planner = StitchPlanner(
+          latest,
+          preciseStitching = { SettingsManager.getPreciseStitching(context) },
+          footerHeightPercent = { SettingsManager.getFooterHeightPercent(context) },
+          fitsInMemory = ::fitsInMemory,
+          checkActive = checkActive
+        ) { next, cut, blend -> accept(next, frame, cut, checkActive, blend) }
+        val readable = frame.config == Bitmap.Config.ARGB_8888
+        planner.plan(
+          frame.asPixelBuffer(), expectedShift, scrollBounds?.toStitchBounds(), windowBounds?.toStitchBounds(),
+          statusBarSample, panelBoundsKnown, motion, allowLayered = readable
+        ) { input ->
+          if (readable) input else {
+            converted = frame.copy(Bitmap.Config.ARGB_8888, false)
+            converted?.asPixelBuffer()
+          }
+        }
       } catch (error: OutOfMemoryError) {
         Log.w(TAG, "Could not retain the captured frame", error)
         StitchResult.MemoryLimit
+      } finally {
+        if (converted !== latest?.bitmap) converted?.recycle()
       }
       if (result is StitchResult.Accepted) latest?.let { accepted ->
-        accepted.motion = motion
-        captureText.accept(textRegions, frame.width, frame.height, accepted.firstOutputRow, stripRows, accepted.blendedRows)
+        captureText.accept(textRegions, frame.width, frame.height, accepted.firstOutputRow, accepted.stripRows, accepted.blendedRows)
       }
       frameNumber++
       if (allowDiagnosticFrames && SettingsManager.getSaveIntermediateImages(context)) {
@@ -106,184 +82,23 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
     }
   }
 
-  private fun append(
-    input: Bitmap,
-    expectedShift: Int,
-    scrollBounds: Rect?,
-    windowBounds: Rect?,
-    statusBarSample: StatusBarSample?,
-    panelBoundsKnown: Boolean,
-    checkActive: () -> Unit
-  ): StitchResult {
-    val previous = latest
-    val width = input.width
-    val height = input.height
-    val bounds = (scrollBounds ?: windowBounds)?.let { Rect(it) }
-    if (bounds != null) {
-      if (windowBounds != null && !bounds.intersect(windowBounds)) return StitchResult.GeometryChanged
-      if (bounds.isEmpty || !bounds.intersect(0, 0, width, height)) return StitchResult.GeometryChanged
-    }
-    val resized = previous != null && previous.bitmap.height != height
-    if (previous != null && previous.bitmap.width != width) return StitchResult.GeometryChanged
-    if (resized && (previous?.bounds == null || bounds == null)) return StitchResult.GeometryChanged
-    val viewport = StitchBody(bounds?.top ?: 0, bounds?.bottom ?: height)
-    if (previous == null && !fitsInMemory(width, height.toLong(), height.toLong())) {
-      return StitchResult.MemoryLimit
-    }
-
-    val software = if (input.config == Bitmap.Config.ARGB_8888) input else {
-      input.copy(Bitmap.Config.ARGB_8888, false) ?: return StitchResult.MemoryLimit
-    }
-    try {
-      if (previous == null) {
-        return accept(Frame(software, bounds, viewport, 0, null, statusBarSample, scrollBounds != null), input, height, 0, checkActive)
-      }
-
-      val left = maxOf(previous.bounds?.left ?: 0, bounds?.left ?: 0)
-      val right = minOf(previous.bounds?.right ?: width, bounds?.right ?: width)
-      if (left >= right) return StitchResult.GeometryChanged
-      val bandCount = minOf(right - left, if (SettingsManager.getPreciseStitching(context)) 8 else 4)
-      val old = previous.signatures?.takeIf { it.left == left && it.right == right && it.bands.size == bandCount }
-        ?: StitchRows.read(previous.bitmap, left, right, bandCount, checkActive)
-      val next = StitchRows.read(software, left, right, bandCount, checkActive)
-      val previousViewport = StitchBody(previous.bounds?.top ?: 0, previous.bounds?.bottom ?: previous.bitmap.height)
-      if (panelBoundsKnown && !resized && bounds == previous.bounds && left == 0 && right == width) {
-        val shift = PanelOverlap.displacement(old.whole, next.whole, viewport, checkActive)
-        if (shift == 0) return StitchResult.EndReached
-        if (shift != null) {
-          val cut = PanelOverlap.cut(previous.bitmap, software, old.whole, next.whole, viewport, shift, checkActive)
-            ?: return StitchResult.Uncertain
-          if (cut <= previous.firstOutputRow) return StitchResult.Uncertain
-          val retained = stripRows.toLong() + cut - previous.firstOutputRow + height
-          if (!fitsInMemory(width, retained, retained - cut + shift)) return StitchResult.MemoryLimit
-          return accept(Frame(software, bounds, viewport, cut - shift, next, statusBarSample, scrollBounds != null), input, cut, shift, checkActive)
-        }
-        return StitchResult.Uncertain
-      }
-      val percent = SettingsManager.getFooterHeightPercent(context).coerceIn(0, 45)
-      val panels = StitchFixedPanels(old.whole, next.whole, previousViewport, viewport, percent, checkActive)
-      val raster by lazy(LazyThreadSafetyMode.NONE) {
-        if (!resized && left == 0 && right == width) {
-          StitchRasterOverlap.find(previous.bitmap, software, previous.body, viewport, checkActive)
-        } else null
-      }
-      var rasterShift = false
-      val matcher = StitchOverlapMatcher(old, next, previous.body, viewport, panels, checkActive)
-      // Repeating row icons can agree at several offsets. Let unique full-list
-      // rows disambiguate them before scoring individual vertical strips.
-      val insetList = !resized && left > 0 && right < width && right - left >= width * 3 / 4 &&
-        previous.hasScrollNode && scrollBounds != null && previous.bounds?.left == left &&
-        previous.bounds.right == right && bounds?.left == left && bounds.right == right
-      val listShift = if (insetList) PanelOverlap.displacement(
-        old.whole, next.whole, StitchBody(viewport.top, previous.body.bottom), checkActive
-      ) else null
-      val measured = matcher.findShift(expectedShift) { raster?.shift?.also { rasterShift = true } }
-      // A stationary screen needs confirmation from the normal matcher. An
-      // alternative motion must pass the independent native-pixel check below.
-      val alternative = listShift?.takeIf { it > 0 && it != measured && measured != 0 }
-      val shift = alternative ?: measured
-        ?: return if (resized || previous.bounds != bounds) StitchResult.GeometryChanged else StitchResult.Uncertain
-      checkActive()
-      if (shift == 0 && viewport.bottom <= previousViewport.bottom) {
-        return if (resized) StitchResult.GeometryChanged else StitchResult.EndReached
-      }
-      val footers = panels.footerStarts(shift, previous.body)
-      // A repaint can look like several footer starts. An interior cut can exclude
-      // the old footer without estimating its height. Keep any previously established boundary.
-      if (footers == null && (previous.body.bottom != previousViewport.bottom ||
-          (!insetList && raster?.shift != shift))) {
-        return StitchResult.Uncertain
-      }
-      val previousBottom = footers?.first ?: previous.body.bottom
-      val currentBottom = footers?.second ?: viewport.bottom
-      if (shift == 0 && currentBottom <= previousBottom) {
-        return if (resized) StitchResult.GeometryChanged else StitchResult.EndReached
-      }
-
-      val previousBody = previous.body.copy(bottom = previousBottom)
-      val currentBody = StitchBody(panels.headerBottom(shift, previousBody), currentBottom)
-      val newRows = height - previous.bitmap.height + shift
-      if (newRows < 0) return StitchResult.GeometryChanged
-      val seam = StitchSeam(old, next, previousBody, currentBody, checkActive)
-      val exactCut = if (footers != null && alternative == null) {
-        seam.sourceCut(previous.bitmap, software, previous.firstOutputRow, shift)
-      } else null
-      val bracketed = if (exactCut != null && !rasterShift && !resized && left == 0 && right == width) {
-        matcher.bracketedExact(shift, previousBody, currentBody)
-      } else null
-      val cut = if (exactCut != null && !rasterShift && bracketed == null) {
-        exactCut
-      } else if (insetList) {
-        InsetListOverlap.cut(
-          previous.bitmap, software, old, next, previousBody, currentBody, shift, previous.firstOutputRow, checkActive
-        ) ?: return StitchResult.Uncertain
-      } else {
-        val match = bracketed ?: raster?.takeIf { it.shift == shift } ?: return StitchResult.Uncertain
-        val fixedRules = seam.fixedRuleRows(previous.bitmap, software, shift)
-        val supported = !match.needsPaintProof && StitchRasterOverlap.supportsCut(
-          previous.bitmap, software, old, next, previousBody, currentBody, match, fixedRules, checkActive
-        )
-        val verified = if (supported) match else {
-          val motion = raster?.takeIf { it.shift == shift } ?: return StitchResult.Uncertain
-          StitchPaintedEdges.verify(
-            previous.bitmap, software, old, next, previousBody, currentBody, motion,
-            previous.statusBarSample, statusBarSample, checkActive
-          ) ?: return StitchResult.Uncertain
-        }
-        val rasterCut = seam.rasterCut(
-          previous.bitmap, software, previous.firstOutputRow, verified, preferredCut = exactCut, fixedRules = fixedRules
-        ) ?: return StitchResult.Uncertain
-        if (!supported && StitchPaintedEdges.duplicatesControl(
-            previous.bitmap, software, previousBody, currentBody, shift, rasterCut, checkActive
-          )) return StitchResult.Uncertain
-        rasterCut
-      }
-      val firstOutputRow = cut - shift
-      val committedRows = stripRows.toLong() + cut - previous.firstOutputRow
-      if (!fitsInMemory(width, committedRows + height, committedRows + height - firstOutputRow)) {
-        return StitchResult.MemoryLimit
-      }
-      val frame = Frame(software, bounds, currentBody, firstOutputRow, next, statusBarSample, scrollBounds != null)
-      return accept(frame, input, cut, newRows, checkActive)
-    } finally {
-      if (software !== input && software !== latest?.bitmap) software.recycle()
-    }
-  }
-
-  private fun appendLayered(
-    previous: Frame, input: Bitmap, status: StatusBarSample?, checkActive: () -> Unit, motion: FrameMotion? = null
-  ): StitchResult {
-    val animated = previous.motion != null || motion != null
-    val join = if (animated) {
-      ForegroundOverlap.find(previous.bitmap, input, previous.body, previous.firstOutputRow, checkActive,
-        previous.motion, motion)
-    } else {
-      LayeredOverlap.find(previous.bitmap, input, previous.body, previous.firstOutputRow, checkActive)
-        ?: ForegroundOverlap.find(previous.bitmap, input, previous.body, previous.firstOutputRow, checkActive)
-    } ?: return StitchResult.Uncertain
-    val retained = stripRows.toLong() + join.end - previous.firstOutputRow + input.height
-    if (!fitsInMemory(input.width, retained, retained - join.end + join.shift)) return StitchResult.MemoryLimit
-    val frame = Frame(input, previous.bounds, previous.body, join.end - join.shift, null, status, previous.hasScrollNode)
-    return accept(frame, input, join.end, join.shift, checkActive, join)
-  }
-
   private fun accept(
     frame: Frame,
     borrowed: Bitmap,
     cut: Int,
-    newRows: Int,
     checkActive: () -> Unit,
-    blend: LayeredOverlap.Join? = null
-  ): StitchResult {
+    blend: LayeredOverlap.Join?
+  ): Boolean {
     val previous = latest
     val previousRows = previous?.let { cut - it.firstOutputRow } ?: 0
     var owned: Bitmap? = null
     var strip: Bitmap? = null
     try {
       val bitmap = if (frame.bitmap !== borrowed) frame.bitmap else {
-        borrowed.copy(Bitmap.Config.ARGB_8888, false) ?: return StitchResult.MemoryLimit
+        borrowed.copy(Bitmap.Config.ARGB_8888, false) ?: return false
       }
       owned = bitmap
+      val next = if (bitmap === frame.bitmap) frame else frame.copy(pixels = bitmap.asPixelBuffer())
       if (previous != null && previousRows > 0) {
         if (blend == null) {
           strip = Bitmap.createBitmap(previous.bitmap, 0, previous.firstOutputRow, bitmap.width, previousRows)
@@ -291,19 +106,17 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
           strip = Bitmap.createBitmap(bitmap.width, previousRows, Bitmap.Config.ARGB_8888)
           val source = Rect(0, previous.firstOutputRow, bitmap.width, cut)
           Canvas(strip).drawBitmap(previous.bitmap, source, Rect(0, 0, bitmap.width, previousRows), null)
-          LayeredOverlap.blend(strip, bitmap, blend, checkActive)
+          LayeredOverlap.blend(strip.asPixelBuffer(), next.pixels, blend, checkActive) { row, pixels ->
+            strip.setPixels(pixels, 0, bitmap.width, 0, row, bitmap.width, 1)
+          }
         }
       }
-      val next = if (bitmap === frame.bitmap) frame else frame.copy(bitmap = bitmap)
-      val result = StitchResult.Accepted(newRows)
       checkActive()
       if (strip != null) strips.add(strip)
-      stripRows += previousRows
-      next.blendedRows = blend?.let { it.end - it.start } ?: 0
       latest = next
       if (previous?.bitmap !== strip) previous?.bitmap?.recycle()
       clearThumbnail()
-      return result
+      return true
     } finally {
       if (owned !== latest?.bitmap) {
         if (owned !== frame.bitmap) owned?.recycle()
@@ -320,24 +133,18 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
     val frame = latest ?: return@synchronized null
     val width = frame.bitmap.width
     val plan = if (watermarked) CaptureWatermark.plan(width, WatermarkStore.current(context)) else null
-    val area = Rect(0, 0, width, Math.addExact(outputHeight(frame), plan?.extra ?: 0))
+    val area = Rect(0, 0, width, Math.addExact(frame.outputHeight, plan?.extra ?: 0))
     render(frame, area, plan = plan)?.also { onText?.invoke(captureText.snapshot(plan?.above ?: 0)) }
   }
 
   override fun previewInfo(): StitchPreviewInfo? = synchronized(lock) {
-    latest?.let(::previewInfo)
-  }
-
-  private fun previewInfo(frame: Frame): StitchPreviewInfo {
-    // The accepted signatures cover the intersection used to match this pair.
-    val joinX = frame.signatures?.let { it.left + (it.right - it.left - 1) / 2 }
-    return StitchPreviewInfo(frame.bitmap.width, outputHeight(frame), stripRows.takeIf { joinX != null }, joinX)
+    latest?.previewInfo()
   }
 
   override fun createJoinPreview(maxWidth: Int, maxHeight: Int): Bitmap? = synchronized(lock) {
     val frame = latest ?: return@synchronized null
     if (maxWidth < 1 || maxHeight < 1) return@synchronized null
-    val info = previewInfo(frame)
+    val info = frame.previewInfo()
     val join = info.lastJoinY ?: return@synchronized null
     val width = minOf(maxWidth, info.width)
     val height = minOf(maxHeight, info.height)
@@ -354,7 +161,7 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
     val width = frame.bitmap.width
     val profile = if (watermarked) WatermarkStore.current(context) else WatermarkProfile.off
     val plan = CaptureWatermark.plan(width, profile)
-    val height = Math.addExact(outputHeight(frame), plan.extra)
+    val height = Math.addExact(frame.outputHeight, plan.extra)
     val scale = minOf(1.0, maxWidth.toDouble() / width, maxHeight.toDouble() / height)
     val scaledWidth = (width * scale).roundToInt().coerceIn(1, maxWidth)
     val scaledHeight = (height * scale).roundToInt().coerceIn(1, maxHeight)
@@ -377,7 +184,6 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
     strips.forEach { it.recycle() }
     strips.clear()
     captureText.clear()
-    stripRows = 0
     frameNumber = 0
   }
 
@@ -386,8 +192,6 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
     thumbnail = null
     thumbnailProfile = null
   }
-
-  private fun outputHeight(frame: Frame): Int = stripRows + frame.bitmap.height - frame.firstOutputRow
 
   private fun render(
     frame: Frame,
@@ -422,7 +226,7 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
       if (area.top > 0) {
         // A crop at the last join usually needs only the final committed strip.
         index = strips.size
-        y = stripRows
+        y = frame.stripRows
         while (index > 0 && y > area.top) y -= strips[--index].height
       }
       while (index < strips.size && y < area.bottom) {
@@ -430,8 +234,8 @@ class ImageStitcherOpenCV @JvmOverloads constructor(
         drawRows(strip, 0, y)
         y += strip.height
       }
-      drawRows(frame.bitmap, frame.firstOutputRow, stripRows)
-      plan?.draw(context, canvas, outputHeight(frame), strips.firstOrNull() ?: frame.bitmap, frame.bitmap)
+      drawRows(frame.bitmap, frame.firstOutputRow, frame.stripRows)
+      plan?.draw(context, canvas, frame.outputHeight, strips.firstOrNull() ?: frame.bitmap, frame.bitmap)
       result = null
       return bitmap
     } catch (error: OutOfMemoryError) {

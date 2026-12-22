@@ -33,6 +33,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.miraclescroll.R
+import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.billing.PremiumManager
 import app.miraclescroll.ui.home.Disclosure
 import app.miraclescroll.ui.theme.MiracleScrollTheme
@@ -50,9 +51,9 @@ class WatermarkActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
-    val premium = PremiumManager.isPremium
     setContent {
-      val granted by premium.collectAsStateWithLifecycle()
+      val premium by PremiumManager.isPremium.collectAsStateWithLifecycle()
+      val granted = AccessPolicy(premium).canCustomizeWatermark
       LaunchedEffect(granted, editor.saved) { if (!granted || editor.saved) finish() }
       if (granted) MiracleScrollTheme(dynamicColor = false) {
         WatermarkScreen(editor, ::finish)

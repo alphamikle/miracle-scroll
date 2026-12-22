@@ -1,12 +1,14 @@
 package app.miraclescroll
 
 import android.app.Application
+import app.miraclescroll.billing.PremiumManager
 import app.miraclescroll.video.VideoActions
 import java.io.File
 
 class MiracleScrollApplication : Application() {
   override fun onCreate() {
     super.onCreate()
+    PremiumManager.initialize(this)
     VideoActions.cleanup(this)
     // A process death can leave a private editor draft.
     Thread({

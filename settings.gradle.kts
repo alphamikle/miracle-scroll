@@ -21,4 +21,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "Miracle Scroll"
 include(":app")
- 
+
+include(":core")

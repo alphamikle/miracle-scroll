@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class ImportError(val message: Int, val pair: Int? = null)
+internal data class ImportError(val message: Int, val pair: Int? = null, val premium: Boolean = false, val maxHeight: Long? = null)
 internal enum class ImportPhase { Ready, Checking, Creating, Saved }
 
 internal data class ImportState(
@@ -77,10 +77,13 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
       try {
         val checked = withContext(Dispatchers.IO) {
           request.checkSize()
+          if (!request.recording) checkCount(request.uris.size)
           request.uris.mapNotNull { uri ->
             try {
               app.inspectSource(uri, request.recording)
             } catch (e: CancellationException) {
+              throw e
+            } catch (e: ImportRestricted) {
               throw e
             } catch (_: Exception) {
               null
@@ -101,6 +104,8 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
       } catch (e: CancellationException) {
         if (checking === validation) mutable.value = fallback
         throw e
+      } catch (e: ImportRestricted) {
+        if (checking === validation) mutable.value = fallback.copy(error = e.messageForUser())
       } catch (_: Exception) {
         if (checking === validation) mutable.value = fallback.copy(error = ImportError(R.string.import_invalid))
       } catch (_: OutOfMemoryError) {
@@ -153,6 +158,8 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
         finish(old.copy(phase = ImportPhase.Saved, published = uri))
       } catch (e: CancellationException) {
         throw e
+      } catch (e: ImportRestricted) {
+        finish(old.copy(error = e.messageForUser()))
       } catch (e: ImportFailure) {
         ensureActive()
         val pair = e.pair

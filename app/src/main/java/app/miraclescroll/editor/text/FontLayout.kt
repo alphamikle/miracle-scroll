@@ -206,8 +206,7 @@ internal fun fitLayout(
 private fun registerLayout(
   sample: InkSample, layout: StaticLayout, rect: Rect, x: Int, y: Int, context: CoroutineContext
 ): Pair<Int, Int> {
-  val radius = 2
-  val side = 2 * radius + 1
+  val radius = InkRegistration.PADDING
   val width = rect.width() + 2 * radius
   val height = rect.height() + 2 * radius
   val raster = IntArray(width * height)
@@ -221,25 +220,8 @@ private fun registerLayout(
     scratch.recycle()
   }
 
-  // With fixed source and raster energy, maximizing the dot product minimizes
-  // squared coverage error. The guard band lets every offset use the same pixels.
-  val scores = LongArray(side * side)
-  for (row in 0 until rect.height()) {
-    if (row % 32 == 0) context.ensureActive()
-    val start = (rect.top + row) * sample.width + rect.left
-    for (col in 0 until rect.width()) {
-      val alpha = sample.alpha[start + col]
-      if (alpha == 0) continue
-      for (v in 0 until side) {
-        val offset = (row + v) * width + col
-        for (u in 0 until side) scores[v * side + u] += alpha.toLong() * (raster[offset + u] ushr 24)
-      }
-    }
+  val offset = InkRegistration.alignChecked(sample.measurement, rect.inkRect(), raster) {
+    context.ensureActive()
   }
-  var best = scores.size / 2
-  fun distance(i: Int) = abs(i % side - radius) + abs(i / side - radius)
-  for (i in scores.indices) {
-    if (scores[i] > scores[best] || scores[i] == scores[best] && distance(i) < distance(best)) best = i
-  }
-  return (radius - best % side) to (radius - best / side)
+  return offset.dx to offset.dy
 }

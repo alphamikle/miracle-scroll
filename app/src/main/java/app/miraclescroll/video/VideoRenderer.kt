@@ -102,9 +102,8 @@ internal class VideoRenderer(private val plan: ScrollPlan) : Closeable {
   }
 
   fun draw(decoder: BitmapRegionDecoder, index: Int) {
-    val scale = plan.image.width.toDouble() / plan.frame.width
-    val top = plan.offset(index) * scale
-    val visible = minOf(plan.image.height.toDouble(), plan.frame.height * scale)
+    val top = plan.sourceTop(index)
+    val visible = plan.visibleSourceHeight
     val sample = options.inSampleSize
     // Refill ahead of the next frame. Sample-aligned origins and a filter margin
     // preserve fractional motion when crossing a texture boundary.

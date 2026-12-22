@@ -47,7 +47,7 @@ internal class SoftwareVideoRenderer(private val plan: ScrollPlan) : Closeable {
       tile?.recycle()
       tile = checkNotNull(decoder.decodeRegion(Rect(0, origin, plan.image.width, end), options))
     }
-    val y = (height - plan.scaledHeight).coerceAtLeast(0.0) / 2 - offset
+    val y = plan.imageTop(index)
     target.set(0f, (origin * scale + y).toFloat(), width.toFloat(), (end * scale + y).toFloat())
     canvas.drawColor(Color.BLACK)
     canvas.drawBitmap(checkNotNull(tile), null, target, paint)

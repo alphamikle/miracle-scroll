@@ -11,7 +11,8 @@ class CommunityTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun offlineInstallationHasNoBillingOrNetworkPermission() {
-        assertEquals("app.miraclescroll", app.packageName)
+        assertTrue(app.packageName in setOf("app.miraclescroll", "app.miraclescroll.portcheck"))
+        assertEquals("${app.packageName}.test", InstrumentationRegistry.getInstrumentation().context.packageName)
         val permissions = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
             .requestedPermissions.orEmpty()
         for (name in listOf("android.permission.INTERNET", "com.android.vending.BILLING",

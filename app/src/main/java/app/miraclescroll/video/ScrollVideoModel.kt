@@ -56,7 +56,7 @@ internal class ScrollVideoModel(private val app: Application) : AndroidViewModel
       val movie = ScrollVideoExporter.temporary(app, image, encoder, 4, job, premium, progress)
       try {
         job.ensureActive()
-        check(premium.value)
+        check(PremiumManager.access.canExportVideo)
         VideoExport.Share(VideoActions.contentUri(app, movie), movie)
       } catch (error: Throwable) {
         movie.delete()
@@ -97,7 +97,7 @@ internal class ScrollVideoModel(private val app: Application) : AndroidViewModel
     video: Boolean = true, savingImage: Boolean = false, action: (Job, (Float) -> Unit) -> VideoExport
   ) {
     if (task?.isCompleted == false || state.value is VideoExport.Saved || state.value is VideoExport.Share) return
-    if (video && !premium.value) {
+    if (video && !PremiumManager.access.canExportVideo) {
       state.value = VideoExport.Locked
       return
     }
@@ -120,7 +120,7 @@ internal class ScrollVideoModel(private val app: Application) : AndroidViewModel
       } catch (error: Exception) {
         Log.w("ScrollVideo", "Video operation failed", error)
         coroutineContext.ensureActive()
-        state.value = if (video && !premium.value) VideoExport.Locked else failure
+        state.value = if (video && !PremiumManager.access.canExportVideo) VideoExport.Locked else failure
       } catch (_: OutOfMemoryError) {
         state.value = failure
       }

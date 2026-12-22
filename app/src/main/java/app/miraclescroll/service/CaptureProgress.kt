@@ -1,5 +1,7 @@
 package app.miraclescroll.service
 
+import app.miraclescroll.licensing.AccessPolicy
+
 internal enum class FrameDecision { ACCEPTED, END_REACHED, RETRY }
 
 internal class CaptureProgress {
@@ -58,4 +60,4 @@ internal class CaptureProgress {
 }
 
 internal fun fragmentLimit(isPremium: Boolean): Int? =
-  if (isPremium) null else app.miraclescroll.util.SettingsManager.DEFAULT_SCROLL_LIMIT
+  AccessPolicy(isPremium).captureLimit

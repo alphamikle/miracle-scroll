@@ -1,6 +1,5 @@
 package app.miraclescroll.editor
 
-import android.content.Intent
 import android.graphics.Rect
 import android.os.SystemClock
 import android.text.SpannableString
@@ -15,7 +14,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import app.miraclescroll.R
-import app.miraclescroll.billing.CommunityActivity
+import app.miraclescroll.billing.PremiumManager
 import kotlinx.coroutines.flow.StateFlow
 
 /** The second tap must refer to the feature currently described on screen. */
@@ -75,7 +74,7 @@ internal class EditorPremiumNotice(
     dismiss()
     if (!allowed) return
     openingPremium = true
-    activity.startActivity(Intent(activity, CommunityActivity::class.java))
+    PremiumManager.open(activity)
   }
 
   fun dismiss() {

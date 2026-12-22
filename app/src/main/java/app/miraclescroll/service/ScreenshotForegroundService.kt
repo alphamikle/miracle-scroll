@@ -37,6 +37,8 @@ import app.miraclescroll.util.CaptureDiagnostics
 import app.miraclescroll.util.EditorSessionStore
 import app.miraclescroll.util.FinalImageExporter
 import app.miraclescroll.util.FrameMotion
+import app.miraclescroll.util.asPixelBuffer
+import app.miraclescroll.util.toStitchBounds
 import app.miraclescroll.util.ImageStitcherOpenCV
 import app.miraclescroll.util.PermissionManager
 import app.miraclescroll.util.RecentCaptureStore
@@ -364,8 +366,7 @@ class ScreenshotForegroundService : Service() {
   }
 
   private fun atLimit(session: Session): Boolean {
-    val premium = PremiumManager.isPremium.value
-    val limit = fragmentLimit(premium)
+    val limit = fragmentLimit(PremiumManager.isPremiumSync())
     return limit != null && session.progress.acceptedFragments >= limit
   }
 
@@ -545,9 +546,7 @@ class ScreenshotForegroundService : Service() {
         if (active !== session || session.afterOperation != null || ScrollAccessibilityService.connection.value !== binding ||
           PermissionManager.isAccessibilityServiceEnabled(this@ScreenshotForegroundService) != enabled
         ) return@collect
-        val premium = PremiumManager.isPremium.value
-        val limit = fragmentLimit(premium)
-        if (session.progress.endReached || (limit != null && session.progress.acceptedFragments >= limit)) return@collect
+        if (session.progress.endReached || atLimit(session)) return@collect
         if (!enabled || binding == null) {
           val problem = if (enabled) Problem.UNBOUND else Problem.DISABLED
           if (session.recovery.active && session.problem != problem && !(enabled && session.problem == Problem.ACCESS_LOST)) {
@@ -853,7 +852,7 @@ class ScreenshotForegroundService : Service() {
       val frame = (result as ScreenshotCapture.Frame).bitmap
       var retained = false
       try {
-        val sample = withContext(Dispatchers.Default) { FrameMotion.Sample(frame, target.scrollBounds) }
+        val sample = withContext(Dispatchers.Default) { FrameMotion.Sample(frame.asPixelBuffer(), target.scrollBounds.toStitchBounds()) }
         val observation = previous?.compare(sample)
         // Require a second local change before classifying a repaint as animation.
         val quietWindow = accessibility.lastScrollTime(target.windowId) <= frameTime
@@ -905,7 +904,7 @@ class ScreenshotForegroundService : Service() {
     val bitmap = capture.bitmap
     val started = SystemClock.elapsedRealtime()
     val owner = binding.service.foregroundWindow(target.displayId)?.takeIf { it.id == target.windowId }?.packageName
-    val textRegions = if (readText && PremiumManager.isPremiumSync() && owner != null && active === session &&
+    val textRegions = if (readText && PremiumManager.access.canEditText && owner != null && active === session &&
       (session.source == null || session.source?.packageName == owner)) {
       CaptureTextReader.collect(session.scope, binding, owner, target, capture, windowOnly = session.windowCapture != null)
     } else emptyList()
@@ -1005,8 +1004,7 @@ class ScreenshotForegroundService : Service() {
     if (active !== session) return
     val progress = session.progress
     val hasImage = progress.acceptedFragments > 0
-    val premium = PremiumManager.isPremium.value
-    val limit = fragmentLimit(premium)
+    val limit = fragmentLimit(PremiumManager.isPremiumSync())
     val limitReached = hasImage && limit != null && progress.acceptedFragments >= limit
     val problem = session.problem
     if (session.recovery.active || problem == Problem.WINDOW_CHANGED || problem == Problem.RETURN_TO_TARGET ||
@@ -1074,7 +1072,7 @@ class ScreenshotForegroundService : Service() {
         limit = limit, message = status, scrollLabel = scrollLabel,
         savePrimary = hasImage && (limitReached || progress.endReached || problem?.blocksScroll == true),
         expanded = inspecting,
-        joinFocusX = if (joinPreview != null && info?.lastJoinX != null) info.lastJoinX - info.sampleLeft(joinPreview.width) else null
+        joinFocusX = if (joinPreview != null) info?.lastJoinX?.minus(info.sampleLeft(joinPreview.width)) else null
       ),
       onScroll = onScroll,
       onSave = { selectRecoveryAction(session) { save(session) } },
@@ -1140,7 +1138,9 @@ class ScreenshotForegroundService : Service() {
         }
         if (exported is FinalImageExporter.Result.Saved && regions.isNotEmpty()) {
           val saved = exported.capture
-          CaptureTextStore.save(this@ScreenshotForegroundService, saved.uri, saved.width, saved.height, regions) { PremiumManager.isPremiumSync() }
+          CaptureTextStore.save(this@ScreenshotForegroundService, saved.uri, saved.width, saved.height, regions) {
+            PremiumManager.access.canEditText
+          }
         }
         exported
       }
@@ -1190,7 +1190,7 @@ class ScreenshotForegroundService : Service() {
           try {
             if (regions.isNotEmpty()) {
               CaptureTextStore.save(this@ScreenshotForegroundService, file, width, height, regions) {
-                PremiumManager.isPremiumSync()
+                PremiumManager.access.canEditText
               }
             }
             currentCoroutineContext().ensureActive()

@@ -38,7 +38,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.miraclescroll.billing.PremiumManager
-import app.miraclescroll.billing.CommunityActivity
 import app.miraclescroll.external.ExternalCaptureTriggerActivity
 import app.miraclescroll.service.ScreenshotForegroundService
 import app.miraclescroll.service.ScrollAccessibilityService
@@ -75,7 +74,6 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
-
     refresh++
     ensureCaptureNotification()
   }
@@ -118,8 +116,7 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
-    val premiumService = remember { PremiumManager }
-    val premium by premiumService.isPremium.collectAsStateWithLifecycle()
+    val premium by PremiumManager.isPremium.collectAsStateWithLifecycle()
     val diagnostics by produceState<CaptureDiagnostics.Snapshot?>(null, refresh, connection) {
       value = withContext(Dispatchers.IO) { CaptureDiagnostics.read(applicationContext) }
     }
@@ -133,7 +130,7 @@ class MainActivity : ComponentActivity() {
       hasCaptureError = hasCaptureError,
       onRefresh = { refresh++ },
       onNotifications = ::configureNotification,
-      onPremium = { startActivity(Intent(this, CommunityActivity::class.java)) },
+      onPremium = { PremiumManager.open(this) },
       onDiagnostics = { showDiagnostics = true }
     )
     if (showDiagnostics) CaptureDiagnosticsDialog(diagnostics) { showDiagnostics = false }

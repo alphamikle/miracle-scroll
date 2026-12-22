@@ -61,6 +61,8 @@ internal object RecordingStitcher {
       return checkNotNull(pending).also { pending = null }
     } catch (error: CancellationException) {
       throw error
+    } catch (error: ImportRestricted) {
+      throw error
     } catch (_: Exception) {
       throw ImportFailure()
     } catch (_: OutOfMemoryError) {

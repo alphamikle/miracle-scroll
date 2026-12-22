@@ -55,10 +55,10 @@ internal object WatermarkStore {
   }
 
   fun current(context: Context): WatermarkProfile =
-    if (PremiumManager.isPremium.value) read(context) else WatermarkProfile.standard
+    if (PremiumManager.access.canCustomizeWatermark) read(context) else WatermarkProfile.standard
 
   fun save(context: Context, profile: WatermarkProfile): Boolean {
-    if (!PremiumManager.isPremium.value) return false
+    if (!PremiumManager.access.canCustomizeWatermark) return false
     return prefs(context).edit()
       .putBoolean("enabled", profile.enabled)
       .putBoolean("show_top", profile.showTop)
