@@ -1,6 +1,21 @@
 import SwiftUI
 
+#if DEBUG
+struct PremiumTitleTaps {
+    private var count = 0
+
+    @MainActor mutating func register(in store: PremiumStore) {
+        guard !store.isPremium, store.activity == .idle else { return }
+        count += 1
+        if count == 10 { store.activateLocalPremium() }
+    }
+}
+#endif
+
 struct PremiumSheet: View {
+    #if DEBUG
+    @State private var titleTaps = PremiumTitleTaps()
+    #endif
     @EnvironmentObject var store: PremiumStore
     @Environment(\.dismiss) private var dismiss
     @State private var preparing = true
@@ -53,6 +68,18 @@ struct PremiumSheet: View {
             .navigationTitle("Miracle Scroll Premium")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                #if DEBUG
+                ToolbarItem(placement: .principal) {
+                    Text("Miracle Scroll Premium")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .onTapGesture { titleTaps.register(in: store) }
+                        .accessibilityAddTraits(.isHeader)
+                }
+                #endif
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }

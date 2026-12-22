@@ -101,7 +101,32 @@ final class PremiumStore: ObservableObject {
         case pending, verificationFailed, purchaseFailed, restoreFailed, noPurchase, revoked
     }
 
-    @Published private(set) var isPremium = false
+    @Published private var purchased = false
+    #if DEBUG
+    private static let localKey = "debug.localPremium"
+    @Published private var localPremium = false
+    private var localPreferences: UserDefaults?
+
+    func useLocalAccess(in preferences: UserDefaults) {
+        localPreferences = preferences
+        localPremium = preferences.bool(forKey: Self.localKey)
+    }
+
+    func activateLocalPremium() {
+        guard !isPremium, activity == .idle else { return }
+        localPreferences?.set(true, forKey: Self.localKey)
+        localPremium = true
+        notice = nil
+    }
+    #endif
+
+    var isPremium: Bool {
+        #if DEBUG
+        if localPremium { return true }
+        #endif
+        return purchased
+    }
+
     @Published private(set) var activity: Activity = .idle
     @Published private(set) var notice: Notice?
     @Published private(set) var isLoadingPrice = false
@@ -138,7 +163,7 @@ final class PremiumStore: ObservableObject {
         let scan = revision
         let transactions = await billing.entitlements()
         guard scan == revision, !Task.isCancelled else { return }
-        isPremium = transactions.contains(where: \.grantsAccess)
+        purchased = transactions.contains(where: \.grantsAccess)
         if isPremium {
             notice = nil
         } else if transactions.contains(where: { $0.isLifetime && !$0.verified }) {
@@ -213,7 +238,7 @@ final class PremiumStore: ObservableObject {
             return
         }
         revision += 1
-        isPremium = transaction.grantsAccess
+        purchased = transaction.grantsAccess
         notice = transaction.revoked ? .revoked : nil
         await transaction.finish()
     }

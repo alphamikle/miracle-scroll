@@ -6,6 +6,41 @@ import XCTest
 final class PremiumTests: XCTestCase {
     private let billing = TestBilling()
 
+    #if DEBUG
+    func testTitleUnlocksOnlyOnTenthTapAndSurvivesRefreshAndRelaunch() async throws {
+        let suite = "PremiumTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = await start()
+        store.useLocalAccess(in: preferences)
+        var taps = PremiumTitleTaps()
+        for _ in 1...9 {
+            taps.register(in: store)
+            XCTAssertFalse(store.isPremium)
+        }
+        taps.register(in: store)
+        XCTAssertTrue(store.access.canEditText)
+        XCTAssertNil(store.access.screenshotCount(count: 6))
+        await store.refresh()
+        XCTAssertTrue(store.isPremium)
+        let relaunched = PremiumStore(billing: billing)
+        relaunched.useLocalAccess(in: preferences)
+        await relaunched.refresh()
+        XCTAssertTrue(relaunched.access.canExportVideo)
+        XCTAssertEqual(billing.purchaseCount, 0)
+        XCTAssertEqual(billing.syncCount, 0)
+    }
+
+    func testPartialTapSequenceDoesNotCarryAcrossSheets() async {
+        let store = await start()
+        var first = PremiumTitleTaps()
+        for _ in 1...9 { first.register(in: store) }
+        var second = PremiumTitleTaps()
+        second.register(in: store)
+        XCTAssertFalse(store.isPremium)
+    }
+    #endif
+
     private func start() async -> PremiumStore {
         let store = PremiumStore(billing: billing)
         await fulfillment(of: [billing.firstScan], timeout: 2)

@@ -5,7 +5,13 @@ import UniformTypeIdentifiers
 
 @main
 struct MiracleScrollApp: App {
-    @StateObject private var store = PremiumStore()
+    @StateObject private var store: PremiumStore = {
+        let store = PremiumStore()
+        #if DEBUG
+        store.useLocalAccess(in: .standard)
+        #endif
+        return store
+    }()
     init() { LocalLibrary.cleanup() }
     var body: some Scene {
         WindowGroup {
