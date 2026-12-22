@@ -13,20 +13,49 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
   private val viewport = views.first().sample.height
   val height = viewport + views.last().position
   val step = (width / 32).coerceIn(4, 64)
-  private val body = movingRows(views)
+  private val references = views.distinctBy { it.position }.let { distinct ->
+    val count = min(17, distinct.size)
+    if (count < 7 || distinct.last().position < viewport / 2) emptyList()
+    else List(count) { distinct[it * distinct.lastIndex / (count - 1)].sample }
+  }
+  private val changes = movingRows(views)
+  private val body = excludeFixedEdges(changes)
   private val fixed = fixedDetails()
   val fades = mutableListOf<RecordingFade>()
   private val proposals = views.associateWith { mutableListOf<RecordingPatch>() }
+
+  // A glass toolbar changes as content passes underneath. Its glyphs still
+  // produce signed vertical edges at the same screen coordinates. Only trim
+  // the search area for interior views. The endpoints keep their full margins.
+  private fun excludeFixedEdges(changes: IntRange): IntRange {
+    if (references.isEmpty()) return changes
+    val margin = viewport / 6
+    val pad = max(2, viewport / 100)
+    fun fixedRow(y: Int): Boolean {
+      var edges = 0
+      for (x in 1 until RECORDING_COLUMNS - 1) {
+        val i = y * RECORDING_COLUMNS + x
+        var up = 0
+        var down = 0
+        for (ref in references) {
+          val delta = ref.value(i + 2 * RECORDING_COLUMNS) - ref.value(i)
+          if (delta > 20) up++ else if (delta < -20) down++
+        }
+        if (max(up, down) * 4 >= references.size * 3 && ++edges >= 2) return true
+      }
+      return false
+    }
+    val top = (margin - 1 downTo changes.first).firstOrNull(::fixedRow)
+    val bottom = (viewport - margin..min(viewport - 3, changes.last)).firstOrNull(::fixedRow)
+    return (top?.let { it + pad + 2 } ?: changes.first)..(bottom?.let { it - pad } ?: changes.last)
+  }
 
   // Screen-fixed, uncommon details (e.g. a floating control) are a poor
   // source even if they win a local vote near the end of the document.
   private fun fixedDetails(): BooleanArray {
     val fixed = BooleanArray(viewport * RECORDING_COLUMNS)
-    val distinct = views.distinctBy { it.position }
-    if (distinct.size < 7 || distinct.last().position < viewport / 2) return fixed
-    val frames = List(min(17, distinct.size)) {
-      distinct[it * distinct.lastIndex / min(16, distinct.lastIndex)].sample
-    }
+    val frames = references
+    if (frames.isEmpty()) return fixed
     for (y in body) {
       for (x in 0 until RECORDING_COLUMNS) {
         val i = y * RECORDING_COLUMNS + x
@@ -89,7 +118,12 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
   @Throws(ImportFailure::class)
   fun plan(checkActive: () -> Unit): Map<Long, List<RecordingPatch>> {
     if (RecordingBands.detect(views) || (views.first().translucent && !hasInteriorControl())) {
-      return RecordingBands.plan(views, body, step, checkActive, fades)
+      return RecordingBands.plan(views, body, step, checkActive, fades) ?: throw ImportFailure()
+    }
+    if (body != changes && !hasInteriorControl()) {
+      // Prefer coherent strips over a patchwork of different instants in
+      // animated content. If no complete path exists, retain the tile checks.
+      RecordingBands.plan(views, body, step, checkActive, fades, aligned = true)?.let { return it }
     }
     var first = 0
     var end = 0

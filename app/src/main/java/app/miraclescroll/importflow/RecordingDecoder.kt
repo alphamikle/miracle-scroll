@@ -5,6 +5,7 @@ import android.graphics.ImageFormat
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -17,8 +18,25 @@ internal class RecordingDecoder(
   private val uri: Uri,
   private val access: ImportAccess,
   private val checkActive: () -> Unit,
-  private val owner: kotlinx.coroutines.Job
+  private val owner: kotlinx.coroutines.Job,
+  private val rejectedDecoder: String?
 ) {
+  class ReorderedOutput(val decoderName: String) : Exception()
+
+  private fun createDecoder(format: MediaFormat): MediaCodec {
+    val mime = requireNotNull(format.getString(MediaFormat.KEY_MIME))
+    if (rejectedDecoder == null) return MediaCodec.createDecoderByType(mime)
+
+    // Software codecs can recover streams for which a hardware decoder
+    // reports decode-order timestamps instead of presentation timestamps.
+    val alternate = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
+      !info.isEncoder && info.isSoftwareOnly && info.canonicalName != rejectedDecoder &&
+        info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
+        info.getCapabilitiesForType(mime).isFormatSupported(format)
+    } ?: throw ImportFailure()
+    return MediaCodec.createByCodecName(alternate.name)
+  }
+
   private val planes = Array(3) { Plane() }
 
   fun read(
@@ -42,7 +60,7 @@ internal class RecordingDecoder(
         if (rotation !in listOf(0, 90, 180, 270)) throw ImportFailure()
         format.setInteger(MediaFormat.KEY_ROTATION, 0)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-        val decoder = MediaCodec.createDecoderByType(requireNotNull(format.getString(MediaFormat.KEY_MIME)))
+        val decoder = createDecoder(format)
         try {
           decoder.configure(format, null, null, 0)
           decoder.start()
@@ -93,7 +111,7 @@ internal class RecordingDecoder(
         if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
           decoded++
           val time = info.presentationTimeUs
-          if (time < previous) throw ImportFailure()
+          if (time < previous) throw ReorderedOutput(codec.canonicalName)
           if (firstUs == Long.MIN_VALUE) firstUs = time
           access.recording(time - firstUs)
           if (time > previous && wanted(time, duration - (time - firstUs))) {

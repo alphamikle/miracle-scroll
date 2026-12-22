@@ -110,7 +110,10 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       val steady = if (position == latest.position && sample.stableBody(latest.sample)) latest.steady + 1 else 0
       val current = RecordingView(sample, position, settledFrames >= 3, steady, sourceIndex = index)
       if (position > high.position) returning = true
-      else if (position > latest.position + 2 || (position == high.position && settledFrames >= 3)) returning = false
+      // An elastic turn can sit at the same pixel for several decoded frames.
+      // A sustained pause at the extreme, unlike a short plateau, is a deliberate visit.
+      else if (position > latest.position + 2 ||
+          (position == high.position && sample.timeUs - high.sample.timeUs >= 150_000L)) returning = false
       latest = current
       if (abs(position - anchor.position) >= bin * 2) anchor = current
       retain(current)

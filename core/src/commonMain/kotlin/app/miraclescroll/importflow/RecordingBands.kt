@@ -44,11 +44,22 @@ object RecordingBands {
     for (y in end - distance until end) for (x in 2 until stride - 2) {
       val i = y * stride + x
       val c = a.value(i)
-      if (abs(c - a.value(i - 1)) < 24 && abs(c - a.value(i - stride)) < 18) continue
+      val horizontal = abs(c - a.value(i - 1))
+      val vertical = abs(c - a.value(i - stride))
+      if (horizontal < 24 && vertical < 18) continue
       // A stationary translucent button can cover the elastic blank area.
       // Require the same local stroke in both endpoint observations.
-      val neighbor = if (abs(c - a.value(i - 1)) >= 24) i - 1 else i - stride
+      val neighbor = if (horizontal >= 24) i - 1 else i - stride
       val direction = c - a.value(neighbor)
+      // Full-range decoding can push a faint wallpaper pattern above the
+      // horizontal threshold. Only ignore it if the same edge recurs
+      // at this screen coordinate. Vertical strokes still veto a trim.
+      if (horizontal < 32 && vertical < 18) {
+        val matches = samples.count {
+          abs(it.value(i) - c) <= 8 && (it.value(i) - it.value(neighbor)) * direction > 72
+        }
+        if (matches >= 2) continue
+      }
       if (abs(c - held.sample.value(i)) <= 10 &&
           abs(a.value(i - 1) - held.sample.value(i - 1)) <= 10 &&
           abs(a.value(i - stride) - held.sample.value(i - stride)) <= 10 &&
@@ -166,17 +177,53 @@ object RecordingBands {
     return clear
   }
 
-  private fun gap(a: Node, b: Node, body: IntRange): Gap? {
+  // A very short gutter between pictures can still be a good cut when the
+  // surrounding rows are registered. Ignore the two outer scroll tracks.
+  private fun plainRows(sample: RecordingSample) = BooleanArray(sample.height) { y ->
+    var low = 255
+    var high = 0
+    for (x in 1 until RECORDING_COLUMNS - 1) {
+      val value = sample.value(y * RECORDING_COLUMNS + x)
+      low = min(low, value)
+      high = max(high, value)
+      if (high - low > 32) break
+    }
+    high - low <= 32
+  }
+
+  // Static images can carry a seam across matched detail. Moving objects
+  // cannot: require agreement across the registered row, leaving room for a
+  // narrow scroll indicator. Prefer whitespace to cutting through a glyph.
+  private fun alignedRow(a: RecordingSample, b: RecordingSample, y: Int, delta: Int): Boolean {
+    val start = y * RECORDING_COLUMNS
+    val shift = delta * RECORDING_COLUMNS
+    var outliers = 0
+    for (i in start until start + RECORDING_COLUMNS) {
+      if (abs(a.value(i + shift) - b.value(i)) > 28 && ++outliers > 1) return false
+    }
+    return true
+  }
+
+  private fun gap(a: Node, b: Node, body: IntRange, matchRows: Boolean): Gap? {
     val h = a.quiet.size
     val delta = b.view.position - a.view.position
-    val limit = min(body.last + 1, h - h / 6)
-    val first = maxOf(body.first, h / 6, (a.gap?.end ?: 0) - b.view.position + h / 12)
-    val center = (first + limit - delta) / 2
-    val minimum = max(5, h / if (a.view.translucent) 190 else 110)
+    val inset = if (matchRows) h / 8 else h / 6
+    val end = min(body.last + 1, h - inset) - delta
+    val first = maxOf(body.first, inset, (a.gap?.end ?: 0) - b.view.position + h / 12)
+    val center = (first + end) / 2
+    val minimum = when {
+      matchRows -> max(6, h / 80)
+      a.view.translucent -> max(5, h / 190)
+      else -> max(5, h / 110)
+    }
+    fun quiet(y: Int) = b.quiet[y] && a.quiet[y + delta]
     var start = first
     var best: Gap? = null
-    for (y in first..limit - delta) {
-      if (y < limit - delta && b.quiet[y] && a.quiet[y + delta]) continue
+    for (y in first..end) {
+      if (y < end) {
+        val matches = if (matchRows) alignedRow(a.view.sample, b.view.sample, y, delta) else quiet(y)
+        if (matches) continue
+      }
       val length = y - start
       if (length >= minimum) {
         val mid = (start + y) / 2
@@ -186,7 +233,18 @@ object RecordingBands {
           difference += abs(a.view.sample.value(index + delta * RECORDING_COLUMNS) - b.view.sample.value(index))
         }
         val penalty = abs(mid - center) + difference / 4 + h * minimum / length
-        if (best == null || penalty < best.penalty) {
+        if (matchRows) {
+          // A cut through agreed texture is safe but a quiet gutter is better.
+          val pad = minimum / 3
+          var seam = -1
+          for (at in start + pad..y - pad) {
+            if (quiet(at - 2) && quiet(at - 1) && quiet(at) && quiet(at + 1) &&
+                (seam < 0 || abs(at - mid) < abs(seam - mid))) seam = at
+          }
+          val cost = penalty + if (seam < 0) 2 * h else 0
+          val cut = (if (seam < 0) mid else seam) + b.view.position
+          if (best == null || cost < best.penalty) best = Gap(cut, cut, cost)
+        } else if (best == null || penalty < best.penalty) {
           val pad = max(1, length / 8)
           best = Gap(start + pad + b.view.position, y - pad + b.view.position, penalty)
         }
@@ -197,7 +255,7 @@ object RecordingBands {
   }
 
   internal fun plan(views: List<RecordingView>, body: IntRange, step: Int, check: () -> Unit,
-           fades: MutableList<RecordingFade>): Map<Long, List<RecordingPatch>> {
+           fades: MutableList<RecordingFade>, aligned: Boolean = false): Map<Long, List<RecordingPatch>>? {
     val height = views.first().sample.height
     val width = views.first().sample.width
     val refs = references(views)
@@ -217,7 +275,7 @@ object RecordingBands {
       val view = if (group.size > 1 && (group.first().position == 0 || group.first().position == views.last().position))
         group.minWith(compareBy<RecordingView> { chromePenalty(it) }.thenByDescending { it.steady })
       else group.filter { it.still }.maxByOrNull { it.steady } ?: group.first()
-      Node(view, spaces(view.sample, refs))
+      Node(view, if (aligned) plainRows(view.sample) else spaces(view.sample, refs))
     }
     nodes.first().cost = 0L
     for (j in 1 until nodes.size) {
@@ -228,7 +286,7 @@ object RecordingBands {
         val delta = b.view.position - a.view.position
         if (delta > height * 3 / 5) break
         if (a.cost == Long.MAX_VALUE) continue
-        val gap = gap(a, b, body) ?: continue
+        val gap = gap(a, b, body, aligned) ?: continue
         // Prefer pauses, when touch indicators and fling artifacts are least
         // likely. A pause is never sufficient evidence to establish a match.
         val motionCost = if (b.view.still) 0L else height * 10L
@@ -239,7 +297,7 @@ object RecordingBands {
         b.prior = a
       }
     }
-    if (nodes.last().prior == null) throw ImportFailure()
+    if (nodes.last().prior == null) return null
     val result = mutableMapOf<Long, List<RecordingPatch>>()
     var end = height + nodes.last().view.position
     var current = nodes.last()
@@ -251,7 +309,7 @@ object RecordingBands {
         RecordingPatch(0, y, width, min(step, end - y))
       }
       val prior = current.prior ?: break
-      if (gap != null) fades += RecordingFade(prior.view, current.view, gap.start, gap.end)
+      if (gap != null && gap.start < gap.end) fades += RecordingFade(prior.view, current.view, gap.start, gap.end)
       end = start
       current = prior
     }

@@ -11,11 +11,44 @@ import kotlinx.coroutines.withContext
 internal object RecordingStitcher {
   /** The caller owns the returned bitmap. No decoded data leaves this process. */
   suspend fun stitch(context: Context, uri: Uri, access: ImportAccess = context.importAccess(0), progress: (Float) -> Unit): Bitmap {
+    return retryReorderedOutput(progress) { rejectedDecoder, report ->
+      decode(context, uri, access, rejectedDecoder, report)
+    }
+  }
+
+  // A late frame invalidates the sampled trajectory. Discard the entire attempt
+  // and run both passes on the same alternative codec, at most once.
+  internal suspend fun <T> retryReorderedOutput(
+    progress: (Float) -> Unit, attempt: suspend (String?, (Float) -> Unit) -> T
+  ): T {
+    var reached = -1f
+    val report: (Float) -> Unit = { value ->
+      if (value > reached) {
+        reached = value
+        progress(value)
+      }
+    }
+    return try {
+      attempt(null, report)
+    } catch (failure: RecordingDecoder.ReorderedOutput) {
+      kotlinx.coroutines.currentCoroutineContext().ensureActive()
+      try {
+        attempt(failure.decoderName, report)
+      } catch (_: RecordingDecoder.ReorderedOutput) {
+        throw ImportFailure()
+      }
+    }
+  }
+
+  private suspend fun decode(
+    context: Context, uri: Uri, access: ImportAccess, rejectedDecoder: String?, progress: (Float) -> Unit
+  ): Bitmap {
     var pending: Bitmap? = null
     try {
       withContext(Dispatchers.Default) {
         val check = { ensureActive() }
-        val decoder = RecordingDecoder(context, uri, access, check, checkNotNull(coroutineContext[kotlinx.coroutines.Job]))
+        val decoder = RecordingDecoder(context, uri, access, check,
+          checkNotNull(coroutineContext[kotlinx.coroutines.Job]), rejectedDecoder)
         val heap = Runtime.getRuntime().maxMemory()
         val track = RecordingTrack(minOf(32L shl 20, heap / 10), check)
         var last: Long? = null
@@ -60,6 +93,8 @@ internal object RecordingStitcher {
       }
       return checkNotNull(pending).also { pending = null }
     } catch (error: CancellationException) {
+      throw error
+    } catch (error: RecordingDecoder.ReorderedOutput) {
       throw error
     } catch (error: ImportRestricted) {
       throw error
