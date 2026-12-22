@@ -12,7 +12,10 @@ import kotlinx.coroutines.ensureActive
 internal data class ScreenshotOrder(val pages: List<Uri>, val positions: List<Int>, val bands: ScreenshotBands? = null,
                                     val gap: Int? = null) {
   companion object {
-    suspend fun resolve(context: Context, input: List<Uri>, offerSections: Boolean = false, progress: (Float) -> Unit = {}): ScreenshotOrder {
+    suspend fun resolve(
+      context: Context, input: List<Uri>, access: ImportAccess,
+      offerSections: Boolean = false, progress: (Float) -> Unit = {}
+    ): ScreenshotOrder {
       val job = currentCoroutineContext()
       val check = { job.ensureActive() }
       val sketches = ArrayList<ScreenshotSketch>()
@@ -20,7 +23,7 @@ internal data class ScreenshotOrder(val pages: List<Uri>, val positions: List<In
       val budget = minOf(Runtime.getRuntime().maxMemory() / 5, 64L shl 20)
       for ((i, uri) in input.withIndex()) {
         check()
-        val image = ImportEngine.decode(context, uri)
+        val image = ImportEngine.decode(context, uri, access)
         try {
           val previous = sketches.firstOrNull()?.sample
           if (previous != null && (image.width != previous.width || image.height != previous.height)) {

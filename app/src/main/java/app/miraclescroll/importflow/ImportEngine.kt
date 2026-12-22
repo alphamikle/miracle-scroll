@@ -33,18 +33,22 @@ internal fun Context.openImport(uri: Uri, owner: Job): android.content.res.Asset
 }
 
 internal object ImportEngine {
-  suspend fun create(context: Context, uris: List<Uri>, recording: Boolean, order: ScreenshotOrder? = null, manual: Boolean = false, progress: (Float) -> Unit): Uri {
+  suspend fun create(
+    context: Context, uris: List<Uri>, recording: Boolean, access: ImportAccess,
+    order: ScreenshotOrder? = null, manual: Boolean = false,
+    beginCommit: () -> Unit = {}, progress: (Float) -> Unit
+  ): Uri {
     val sources = uris.distinct()
     if (sources.any { it.scheme != "content" } ||
       (if (recording) sources.size != 1 else sources.size < 2)) throw ImportFailure()
-    if (!recording) checkCount(sources.size)
+    access.checkAccess()
     val job = currentCoroutineContext()
     val report = { value: Float -> job.ensureActive(); progress(value * .93f) }
     var result: Bitmap? = null
     try {
       withContext(Dispatchers.Default) {
-        result = if (recording) RecordingStitcher.stitch(context, sources.single(), report)
-        else assemble(context, sources, order, manual, report)
+        result = if (recording) RecordingStitcher.stitch(context, sources.single(), access, report)
+        else assemble(context, sources, order, manual, access, report)
       }
       job.ensureActive()
       val image = checkNotNull(result)
@@ -53,18 +57,22 @@ internal object ImportEngine {
       // The ViewModel invokes this from Dispatchers.IO. Publication is the commit
       // point: deliver the resulting URI even if Cancel races the final update.
       val output = FinalImageExporter.export(context, image, applyWatermark = true,
-        checkActive = { job.ensureActive() })
+        beginCommit = beginCommit,
+        checkActive = {
+          job.ensureActive()
+          access.checkAccess()
+        })
       return (output as? FinalImageExporter.Result.Saved)?.capture?.uri ?: throw ImportFailure()
     } finally {
       result?.recycle()
     }
   }
 
-  internal suspend fun decode(context: Context, uri: Uri): Bitmap {
+  internal suspend fun decode(context: Context, uri: Uri, access: ImportAccess): Bitmap {
     val owner = checkNotNull(currentCoroutineContext()[Job])
     val source = ImageDecoder.createSource(java.util.concurrent.Callable { context.openImport(uri, owner) })
     return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-      context.checkScreenshotHeight(info.size.height)
+      access.screenshot(info.size.height)
       if (info.size.width.toLong() * info.size.height > 48_000_000L || info.isAnimated) throw ImportFailure()
       decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
       decoder.setOnPartialImageListener { false }
@@ -73,25 +81,25 @@ internal object ImportEngine {
 
   internal suspend fun assemble(
     context: Context, sources: List<Uri>, order: ScreenshotOrder? = null,
-    manual: Boolean = false, report: (Float) -> Unit
+    manual: Boolean = false, access: ImportAccess = context.importAccess(sources.size), report: (Float) -> Unit
   ): Bitmap {
-    checkCount(sources.size)
+    access.checkAccess()
     val plan = when {
       manual -> try {
-        ScreenshotOrder.resolve(context, sources).takeIf { it.pages == sources }
+        ScreenshotOrder.resolve(context, sources, access).takeIf { it.pages == sources }
       } catch (_: ImportFailure) { null }
       order?.pages == sources -> order
-      else -> ScreenshotOrder.resolve(context, sources) { report(.35f * it) }
+      else -> ScreenshotOrder.resolve(context, sources, access) { report(.35f * it) }
     }
     val pages = plan?.pages ?: sources
     val start = if (plan != null && plan !== order) .35f else 0f
-    if (plan?.bands != null) return plan.bands.render(context, plan) { report(start + (1 - start) * it) }
+    if (plan?.bands != null) return plan.bands.render(context, plan, access) { report(start + (1 - start) * it) }
     val engine = ImageStitcherOpenCV(context, allowDiagnosticFrames = false)
     var bounds: Rect? = null
     try {
       for ((index, uri) in pages.withIndex()) {
         currentCoroutineContext().ensureActive()
-        val image = decode(context, uri)
+        val image = decode(context, uri, access)
         try {
           val area = Rect(0, 0, image.width, image.height)
           if (bounds != null && bounds != area) throw ImportFailure(index)

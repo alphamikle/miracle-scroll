@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class ImportError(val message: Int, val pair: Int? = null, val premium: Boolean = false, val maxHeight: Long? = null)
-internal enum class ImportPhase { Ready, Checking, Creating, Saved }
+internal enum class ImportPhase { Ready, Checking, Creating, Committing, Saved }
 
 internal data class ImportState(
   val recording: Boolean = false,
@@ -28,16 +28,39 @@ internal data class ImportState(
   val progress: Float = 0f,
   val error: ImportError? = null,
   val published: Uri? = null,
-  val attempt: Any? = null
+  val attempt: ImportAttempt? = null
 ) {
   val busy get() = phase != ImportPhase.Ready
   val canCreate get() = !busy && sources.size >= (if (recording) 1 else 2)
   val request get() = ImportRequest(recording, sources.map { it.uri })
 }
 
+// Cancel and publication compete for the same Creating state. Never wait for MediaStore on the UI thread.
+internal class ImportAttempt(private val state: MutableStateFlow<ImportState>) {
+  fun beginCommit() {
+    state.update {
+      if (it.attempt !== this || it.phase != ImportPhase.Creating) throw CancellationException()
+      it.copy(phase = ImportPhase.Committing)
+    }
+  }
+
+  fun cancel(): Boolean {
+    state.update {
+      if (it.attempt !== this || it.phase != ImportPhase.Creating) return false
+      it.copy(phase = ImportPhase.Ready, progress = 0f, attempt = null)
+    }
+    return true
+  }
+
+  fun finish(result: ImportState) {
+    state.update { if (it.attempt === this) result else it }
+  }
+}
+
 internal class ImportModel(private val app: Application) : AndroidViewModel(app) {
   private val mutable = MutableStateFlow(ImportState())
   val state = mutable.asStateFlow()
+  @Volatile var displayId: Int? = null
   private var work: Job? = null
   private class Validation(val request: ImportRequest, val fallback: ImportState)
   private var checking: Validation? = null
@@ -75,12 +98,13 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
     mutable.value = ImportState(request.recording, phase = ImportPhase.Checking)
     work = viewModelScope.launch {
       try {
+        val access = app.importAccess(if (request.recording) 0 else request.uris.size) { displayId }
         val checked = withContext(Dispatchers.IO) {
           request.checkSize()
-          if (!request.recording) checkCount(request.uris.size)
+          access.checkAccess()
           request.uris.mapNotNull { uri ->
             try {
-              app.inspectSource(uri, request.recording)
+              app.inspectSource(uri, request.recording, access)
             } catch (e: CancellationException) {
               throw e
             } catch (e: ImportRestricted) {
@@ -92,7 +116,9 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
         }
         val order = if (!request.recording && checked.size >= 2) {
           try {
-            withContext(Dispatchers.Default) { ScreenshotOrder.resolve(app, ScreenshotDates.suggested(checked).map { it.uri }, offerSections = true) }
+            withContext(Dispatchers.Default) {
+              ScreenshotOrder.resolve(app, ScreenshotDates.suggested(checked).map { it.uri }, access, offerSections = true)
+            }
           } catch (_: ImportFailure) { null }
         } else null
         val byUri = checked.associateBy { it.uri }
@@ -139,9 +165,8 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
     if (!old.canCreate) return
     // Cancellation can return to selection before an uncooperative native read unwinds.
     // Progress, errors and completion must all belong to this particular attempt.
-    val attempt = Any()
+    val attempt = ImportAttempt(mutable)
     mutable.value = old.copy(phase = ImportPhase.Creating, progress = 0f, error = null, attempt = attempt)
-    fun finish(result: ImportState) = mutable.update { if (it.attempt === attempt) result else it }
     // Keep the result transition on the worker. Once the engine publishes a URI,
     // a late cancellation must not discard it on a dispatcher switch.
     val task = viewModelScope.launch(Dispatchers.IO) {
@@ -150,48 +175,53 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
         app.verifyAccess(old.sources, old.recording)
         ensureActive()
         failure = ImportError(if (old.recording) R.string.import_recording_failed else R.string.import_failed)
-        val uri = ImportEngine.create(app, old.request.uris, old.recording, old.order, old.manual) { fraction ->
+        val access = app.importAccess(if (old.recording) 0 else old.sources.size) { displayId }
+        if (old.recording) access.recording(old.sources.single().durationMs * 1000L)
+        val uri = ImportEngine.create(app, old.request.uris, old.recording, access, old.order, old.manual,
+          beginCommit = attempt::beginCommit) { fraction ->
           if (fraction.isFinite()) mutable.update {
             if (it.attempt === attempt) it.copy(progress = fraction.coerceIn(0f, 1f)) else it
           }
         }
-        finish(old.copy(phase = ImportPhase.Saved, published = uri))
+        attempt.finish(old.copy(phase = ImportPhase.Saved, published = uri))
       } catch (e: CancellationException) {
         throw e
       } catch (e: ImportRestricted) {
-        finish(old.copy(error = e.messageForUser()))
+        attempt.finish(old.copy(error = e.messageForUser()))
       } catch (e: ImportFailure) {
         ensureActive()
         val pair = e.pair
         if (!old.recording && pair != null && pair in 1 until old.sources.size) {
           failure = ImportError(R.string.import_pair_failed, pair)
         }
-        finish(old.copy(error = failure))
+        attempt.finish(old.copy(error = failure))
       } catch (_: SecurityException) {
         ensureActive()
-        finish(old.copy(error = ImportError(R.string.import_invalid)))
+        attempt.finish(old.copy(error = ImportError(R.string.import_invalid)))
       } catch (_: Exception) {
         ensureActive()
-        finish(old.copy(error = failure))
+        attempt.finish(old.copy(error = failure))
       } catch (_: OutOfMemoryError) {
         ensureActive()
-        finish(old.copy(error = ImportError(R.string.import_failed)))
+        attempt.finish(old.copy(error = ImportError(R.string.import_failed)))
       }
     }
     work = task
     task.invokeOnCompletion {
-      if (task.isCancelled) finish(old)
+      if (task.isCancelled) attempt.finish(old)
     }
   }
 
   fun cancel() {
     val current = state.value
-    if (current.phase != ImportPhase.Creating && current.phase != ImportPhase.Checking) return
-    val restore = checking?.fallback ?: current.copy(phase = ImportPhase.Ready, progress = 0f, attempt = null)
-    checking = null
-    work?.cancel()
-    work = null
-    mutable.update { if (it.phase == current.phase && it.attempt === current.attempt) restore else it }
+    val task = work
+    if (current.phase == ImportPhase.Checking) {
+      val restore = checking?.fallback ?: return
+      checking = null
+      mutable.value = restore
+    } else if (current.attempt?.cancel() != true) return
+    if (work === task) work = null
+    task?.cancel()
   }
 
   fun error(message: Int?) {

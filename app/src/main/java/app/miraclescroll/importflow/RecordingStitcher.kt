@@ -10,12 +10,12 @@ import kotlinx.coroutines.withContext
 
 internal object RecordingStitcher {
   /** The caller owns the returned bitmap. No decoded data leaves this process. */
-  suspend fun stitch(context: Context, uri: Uri, progress: (Float) -> Unit): Bitmap {
+  suspend fun stitch(context: Context, uri: Uri, access: ImportAccess = context.importAccess(0), progress: (Float) -> Unit): Bitmap {
     var pending: Bitmap? = null
     try {
       withContext(Dispatchers.Default) {
         val check = { ensureActive() }
-        val decoder = RecordingDecoder(context, uri, check, checkNotNull(coroutineContext[kotlinx.coroutines.Job]))
+        val decoder = RecordingDecoder(context, uri, access, check, checkNotNull(coroutineContext[kotlinx.coroutines.Job]))
         val heap = Runtime.getRuntime().maxMemory()
         val track = RecordingTrack(minOf(32L shl 20, heap / 10), check)
         var last: Long? = null

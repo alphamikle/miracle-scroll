@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import app.miraclescroll.video.VideoActions
 import app.miraclescroll.R
+import app.miraclescroll.importflow.ImportRestricted
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.text.SimpleDateFormat
@@ -36,6 +37,7 @@ object FinalImageExporter {
     bitmap: Bitmap,
     applyWatermark: Boolean,
     forceShare: Boolean = false,
+    beginCommit: () -> Unit = {},
     checkActive: () -> Unit = {}
   ): Result {
     return try {
@@ -45,7 +47,8 @@ object FinalImageExporter {
 
       try {
         if (!forceShare && PermissionManager.hasStoragePermission(context)) {
-          ImageSaver.publishToGallery(context, bitmapFinal, checkActive)?.let { Result.Saved(it, plan?.above ?: 0) }
+          ImageSaver.publishToGallery(context, bitmapFinal, beginCommit, checkActive)
+            ?.let { Result.Saved(it, plan?.above ?: 0) }
             ?: Result.Error(context.captureLanguage().getString(R.string.export_write_failed))
         } else {
           if (shareBitmap(context, bitmapFinal, checkActive)) {
@@ -108,6 +111,8 @@ object FinalImageExporter {
       } finally {
         if (!shared) outFile.delete()
       }
+    } catch (e: ImportRestricted) {
+      throw e
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

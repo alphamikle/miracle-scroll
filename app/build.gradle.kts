@@ -17,7 +17,10 @@ android {
         java.srcDir(provider.resolve("java"))
         res.srcDir(provider.resolve("res"))
     }
-    if (play) sourceSets.getByName("androidTest").java.setSrcDirs(listOf(provider.resolve("../androidTest/java")))
+    if (play) {
+        sourceSets.getByName("test").java.srcDir(provider.resolve("../test/java"))
+        sourceSets.getByName("androidTest").java.setSrcDirs(listOf(provider.resolve("../androidTest/java")))
+    }
 
     for (variant in listOf("debug", "release")) {
         sourceSets.getByName(variant).manifest.srcFile(provider.resolve("AndroidManifest.xml"))
@@ -76,7 +79,10 @@ android {
 
 dependencies {
     implementation(project(":core"))
-    if (play) implementation("com.android.billingclient:billing-ktx:8.3.0")
+    if (play) {
+        implementation("com.android.billingclient:billing-ktx:8.3.0")
+        implementation("androidx.work:work-runtime:2.11.2")
+    }
 
     implementation(libs.androidx.core.ktx)
     implementation("androidx.core:core-splashscreen:1.0.1")

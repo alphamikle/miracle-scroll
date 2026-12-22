@@ -2,6 +2,7 @@ package app.miraclescroll.importflow
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -42,6 +43,7 @@ class ImportActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    model.displayId = display?.displayId
     enableEdgeToEdge()
     picking = savedInstanceState?.getBoolean("picking") == true
     if (!model.initialized) {
@@ -63,6 +65,16 @@ class ImportActivity : ComponentActivity() {
         ImportScreen(model, ::pick, ::finish)
       }
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    model.displayId = display?.displayId
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    model.displayId = display?.displayId
   }
 
   override fun onSaveInstanceState(outState: Bundle) {

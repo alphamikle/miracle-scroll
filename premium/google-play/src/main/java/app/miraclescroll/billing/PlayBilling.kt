@@ -26,13 +26,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 internal enum class PaywallAction {
@@ -47,7 +47,6 @@ internal class PlayBilling(private val appContext: Application) :
   private companion object {
     const val TAG = "PlayBilling"
     const val PRODUCT_ID = "premium_lifetime"
-    const val ACK_ATTEMPTS = 5
   }
 
   // Keep purchase callbacks, entitlement updates and acknowledgement jobs ordered on the main thread.
@@ -71,13 +70,17 @@ internal class PlayBilling(private val appContext: Application) :
     .build()
 
   private val connectionLock = Mutex()
-  private val ownershipLock = Mutex()
   private val productLock = Mutex()
   private var connectedOnce = false
   private var ownershipRefresh: Job? = null
-  private var purchaseRevision = 0L
-  private val acknowledgementJobs = mutableMapOf<String, Job>()
-  private val acknowledgedTokens = mutableSetOf<String>()
+  private val ownership = PlayOwnership(
+    query = ::queryLifetimePurchases,
+    publish = { owned, pending ->
+      setEntitlement(owned)
+      _hasPendingPurchase.value = pending
+    },
+    schedule = { key -> AcknowledgeWorker.schedule(appContext, key) }
+  )
 
   fun start() {
     appContext.registerActivityLifecycleCallbacks(this)
@@ -100,7 +103,7 @@ internal class PlayBilling(private val appContext: Application) :
       checkoutOpen = false
       val returning = checkoutId
       scope.launch {
-        val checked = queryOwnership()
+        val checked = ownership.refresh()
         if (returning == checkoutId && _paywallAction.value == PaywallAction.BUYING) {
           _paywallAction.value = if (checked) PaywallAction.IDLE else PaywallAction.PURCHASE_FAILED
         }
@@ -118,10 +121,10 @@ internal class PlayBilling(private val appContext: Application) :
     scope.launch {
       if (_paywallAction.value.isBusy) return@launch
       _paywallAction.value = PaywallAction.RESTORING
-      val checked = queryOwnership()
+      val checked = ownership.refresh()
       _paywallAction.value = when {
         !checked -> PaywallAction.RESTORE_FAILED
-        prefs.getBoolean(PRODUCT_ID, false) -> PaywallAction.RESTORED
+        _isPremium.value -> PaywallAction.RESTORED
         _hasPendingPurchase.value -> PaywallAction.IDLE
         else -> PaywallAction.NO_PURCHASE
       }
@@ -131,55 +134,42 @@ internal class PlayBilling(private val appContext: Application) :
   private fun refreshOwnership() {
     scope.launch {
       if (ownershipRefresh?.isActive == true) return@launch
-      ownershipRefresh = scope.launch { queryOwnership() }
+      ownershipRefresh = scope.launch { ownership.refresh() }
     }
   }
 
   private suspend fun connect(): Boolean = connectionLock.withLock {
     // After initial setup, the Billing 8 client handles reconnection on API calls.
     if (connectedOnce) return@withLock true
-    val result = suspendCancellableCoroutine<BillingResult> { continuation ->
-      billingClient.startConnection(object : BillingClientStateListener {
-        override fun onBillingSetupFinished(result: BillingResult) {
-          if (continuation.isActive) continuation.resume(result)
-        }
-        override fun onBillingServiceDisconnected() = Unit
-      })
-    }
+    val result = withTimeoutOrNull(30_000L) {
+      suspendCancellableCoroutine<BillingResult> { continuation ->
+        billingClient.startConnection(object : BillingClientStateListener {
+          override fun onBillingSetupFinished(result: BillingResult) {
+            if (continuation.isActive) continuation.resume(result)
+          }
+          override fun onBillingServiceDisconnected() = Unit
+        })
+      }
+    } ?: return@withLock false
     connectedOnce = result.responseCode == BillingResponseCode.OK
     if (!connectedOnce) Log.w(TAG, "Billing setup failed: ${result.responseCode}")
     connectedOnce
   }
 
-  private suspend fun queryOwnership(): Boolean = ownershipLock.withLock {
-    if (!connect()) return@withLock false
-
-    val revision = purchaseRevision
+  private suspend fun queryLifetimePurchases(): List<LifetimePurchase>? {
+    if (!connect()) return null
     val params = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build()
     val result = billingClient.queryPurchasesAsync(params)
     if (result.billingResult.responseCode != BillingResponseCode.OK) {
       Log.w(TAG, "Ownership query failed: ${result.billingResult.responseCode}")
-      return@withLock false
+      return null
     }
-    // A newer Play callback may have arrived after this snapshot was requested.
-    if (revision == purchaseRevision) {
-      val purchases = result.purchasesList.filter(::isLifetimePurchase)
-      val completed = purchases.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
-      val ownedTokens = completed.mapTo(mutableSetOf()) { it.purchaseToken }
-      acknowledgedTokens.retainAll(ownedTokens)
-      acknowledgementJobs.forEach { (token, job) -> if (token !in ownedTokens) job.cancel() }
-
-      setEntitlement(completed.isNotEmpty())
-      _hasPendingPurchase.value = completed.isEmpty() &&
-        purchases.any { it.purchaseState == Purchase.PurchaseState.PENDING }
-      completed.forEach(::scheduleAcknowledgement)
-    }
-    true
+    return lifetimePurchases(result.purchasesList)
   }
 
-  private fun isLifetimePurchase(purchase: Purchase): Boolean =
-    purchase.packageName == appContext.packageName && PRODUCT_ID in purchase.products &&
-      purchase.purchaseToken.isNotBlank()
+  private fun lifetimePurchases(purchases: List<Purchase>) = purchases.filter {
+    it.packageName == appContext.packageName && PRODUCT_ID in it.products && it.purchaseToken.isNotBlank()
+  }.map { LifetimePurchase(it.purchaseToken, it.purchaseState, it.isAcknowledged) }
 
   private fun setEntitlement(owned: Boolean) {
     if (prefs.getBoolean(PRODUCT_ID, false) != owned) {
@@ -234,7 +224,7 @@ internal class PlayBilling(private val appContext: Application) :
       val attempt = ++checkoutId
       _paywallAction.value = PaywallAction.BUYING
 
-      val current = queryOwnership()
+      val current = ownership.refresh()
       if (attempt != checkoutId) return@launch
       if (!current) {
         _paywallAction.value = PaywallAction.PURCHASE_FAILED
@@ -246,14 +236,12 @@ internal class PlayBilling(private val appContext: Application) :
       }
 
       // Re-fetch the Play quote before checkout and let the user review any price change.
+      val revision = ownership.revision
       val offer = productLock.withLock { loadOffer() }
       if (attempt != checkoutId) return@launch
-      if (offer == null) {
-        _paywallAction.value = PaywallAction.PURCHASE_FAILED
-        return@launch
-      }
-      if (offer.price.formattedPrice != displayedPrice) {
-        _paywallAction.value = PaywallAction.PRICE_CHANGED
+      val action = ownership.checkoutAction(revision, displayedPrice, offer?.price?.formattedPrice)
+      if (action != PaywallAction.BUYING || offer == null) {
+        _paywallAction.value = action
         return@launch
       }
       if (activity.isFinishing || activity.isDestroyed || _isPremium.value || _hasPendingPurchase.value ||
@@ -273,39 +261,26 @@ internal class PlayBilling(private val appContext: Application) :
   }
 
   override fun onPurchasesUpdated(billingResult: BillingResult, purchases: MutableList<Purchase>?) {
-    scope.launch {
-      // A previous Play flow may report cancellation after the next price
-      // check starts. No new checkout exists until launchBillingFlow succeeds.
-      // Still process affirmative ownership updates at any time.
-      if (!checkoutOpen && _paywallAction.value == PaywallAction.BUYING &&
-        billingResult.responseCode != BillingResponseCode.OK) return@launch
-      checkoutOpen = false
-      checkoutId++
-      if (billingResult.responseCode != BillingResponseCode.OK) {
-        handlePurchaseResponse(billingResult)
+    scope.launch(Dispatchers.Main.immediate) {
+      val code = billingResult.responseCode
+      val ownershipUpdate = code == BillingResponseCode.OK || code == BillingResponseCode.ITEM_ALREADY_OWNED
+      if (ownershipUpdate) ownership.purchasesUpdated(lifetimePurchases(purchases.orEmpty()))
+      // Late callbacks may require reconciliation even outside a running checkout.
+      if (!checkoutOpen) {
+        if (ownershipUpdate) ownership.refresh()
         return@launch
       }
-
-      val lifetimePurchases = purchases.orEmpty().filter(::isLifetimePurchase)
-      val completed = lifetimePurchases.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
-      val pending = lifetimePurchases.any { it.purchaseState == Purchase.PurchaseState.PENDING }
-      if (completed.isNotEmpty() || pending) {
-        purchaseRevision++
-        if (completed.isNotEmpty()) setEntitlement(true)
-        _hasPendingPurchase.value = !_isPremium.value && pending
-        completed.forEach(::scheduleAcknowledgement)
-      } else {
-        queryOwnership()
-      }
-      if (_paywallAction.value != PaywallAction.RESTORING) _paywallAction.value = PaywallAction.IDLE
+      checkoutOpen = false
+      handlePurchaseResponse(billingResult)
     }
   }
 
   private suspend fun handlePurchaseResponse(result: BillingResult) {
+    val attempt = checkoutId
     val action = when (result.responseCode) {
       BillingResponseCode.USER_CANCELED -> PaywallAction.IDLE
-      BillingResponseCode.ITEM_ALREADY_OWNED -> {
-        if (queryOwnership() && (_isPremium.value || _hasPendingPurchase.value)) {
+      BillingResponseCode.OK, BillingResponseCode.ITEM_ALREADY_OWNED -> {
+        if (ownership.refresh() && (_isPremium.value || _hasPendingPurchase.value)) {
           PaywallAction.IDLE
         } else {
           PaywallAction.PURCHASE_FAILED
@@ -316,47 +291,13 @@ internal class PlayBilling(private val appContext: Application) :
         PaywallAction.PURCHASE_FAILED
       }
     }
-    if (_paywallAction.value != PaywallAction.RESTORING) _paywallAction.value = action
-  }
-
-  private fun scheduleAcknowledgement(purchase: Purchase) {
-    val token = purchase.purchaseToken
-    if (purchase.isAcknowledged) {
-      acknowledgedTokens.add(token)
-      acknowledgementJobs[token]?.cancel()
-    }
-    if (token in acknowledgedTokens || token in acknowledgementJobs) return
-
-    acknowledgementJobs[token] = scope.launch {
-      try {
-        acknowledgeWithRetry(token)
-      } finally {
-        acknowledgementJobs.remove(token)
-      }
+    if (attempt == checkoutId && _paywallAction.value == PaywallAction.BUYING) {
+      _paywallAction.value = action
     }
   }
 
-  private suspend fun acknowledgeWithRetry(token: String) {
+  suspend fun acknowledge(key: String) = ownership.acknowledge(key) { token ->
     val params = AcknowledgePurchaseParams.newBuilder().setPurchaseToken(token).build()
-    repeat(ACK_ATTEMPTS) { attempt ->
-      if (attempt > 0) delay(1_000L shl (attempt - 1))
-      val result = billingClient.acknowledgePurchase(params)
-      when (result.responseCode) {
-        BillingResponseCode.OK -> {
-          acknowledgedTokens.add(token)
-          return
-        }
-        BillingResponseCode.ITEM_NOT_OWNED -> queryOwnership()
-        BillingResponseCode.SERVICE_DISCONNECTED,
-        BillingResponseCode.SERVICE_UNAVAILABLE,
-        BillingResponseCode.NETWORK_ERROR,
-        BillingResponseCode.ERROR -> Unit
-        else -> {
-          Log.w(TAG, "Acknowledgement failed: ${result.responseCode}")
-          return
-        }
-      }
-    }
-    Log.w(TAG, "Acknowledgement retry limit reached")
+    billingClient.acknowledgePurchase(params).responseCode
   }
 }

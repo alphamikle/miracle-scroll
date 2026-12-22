@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import app.miraclescroll.importflow.ImportRestricted
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
@@ -40,7 +41,9 @@ object ImageSaver {
   fun saveToGallery(context: Context, bitmap: Bitmap): Boolean =
     publishToGallery(context, bitmap, checkActive = {}) != null
 
-  internal fun publishToGallery(context: Context, bitmap: Bitmap, checkActive: () -> Unit): SavedCapture? {
+  internal fun publishToGallery(
+    context: Context, bitmap: Bitmap, beginCommit: () -> Unit = {}, checkActive: () -> Unit
+  ): SavedCapture? {
     return try {
       checkActive()
       val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
@@ -62,16 +65,11 @@ object ImageSaver {
         val completed = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
         // Editor and overlay exports can encode concurrently. Keep the recent card in publication order.
         synchronized(publicationLock) {
-          checkActive()
           val capture = SavedCapture(uri, bitmap.width, bitmap.height, System.currentTimeMillis())
-          completed.put(MediaStore.MediaColumns.DATE_TAKEN, capture.savedAt)
-          published = try {
-            resolver.update(uri, completed, null, null) == 1
-          } catch (_: IllegalArgumentException) {
-            // Some providers reserve the capture date for the media scanner.
-            checkActive()
-            completed.remove(MediaStore.MediaColumns.DATE_TAKEN)
-            resolver.update(uri, completed, null, null) == 1
+          published = commitPendingImage(checkActive, beginCommit) { includeDate ->
+            if (includeDate) completed.put(MediaStore.MediaColumns.DATE_TAKEN, capture.savedAt)
+            else completed.remove(MediaStore.MediaColumns.DATE_TAKEN)
+            resolver.update(uri, completed, null, null)
           }
           if (!published) return null
           RecentCaptureStore.record(context, capture)
@@ -86,12 +84,30 @@ object ImageSaver {
           }
         }
       }
+    } catch (e: ImportRestricted) {
+      throw e
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       Log.e(TAG, "Unable to save screenshot", e)
       null
     }
+  }
+
+  internal inline fun commitPendingImage(
+    checkActive: () -> Unit, beginCommit: () -> Unit, update: (includeDate: Boolean) -> Int
+  ): Boolean {
+    checkActive()
+    // Claim publication once for both provider variants, before either can expose the row.
+    beginCommit()
+    val count = try {
+      update(true)
+    } catch (_: IllegalArgumentException) {
+      // Some providers reserve the capture date for the media scanner.
+      checkActive()
+      update(false)
+    }
+    return count == 1
   }
 
   /**

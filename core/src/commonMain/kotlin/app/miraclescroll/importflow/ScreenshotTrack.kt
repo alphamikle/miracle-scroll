@@ -9,6 +9,7 @@ class ScreenshotTrack(val right: Boolean, val thumbs: List<IntRange>) {
     internal fun find(samples: List<RecordingSample>, check: () -> Unit): ScreenshotTrack? {
       if (samples.size !in 5..128) return null
       val h = samples.first().height
+      if (h < 10) return null
       val n = samples.size
       val values = IntArray(n)
       for (right in listOf(true, false)) {

@@ -20,7 +20,7 @@ internal class ScreenshotBands(
 ) {
   private val height = rows.first().size
 
-  suspend fun render(context: Context, order: ScreenshotOrder, progress: (Float) -> Unit): Bitmap {
+  suspend fun render(context: Context, order: ScreenshotOrder, access: ImportAccess, progress: (Float) -> Unit): Bitmap {
     val job = currentCoroutineContext()
     val check = { job.ensureActive() }
     val total = height + cuts.sumOf { it.before.toLong() - it.after }
@@ -34,7 +34,7 @@ internal class ScreenshotBands(
       var dest = 0
       for ((index, uri) in order.pages.withIndex()) {
         check()
-        val bitmap = ImportEngine.decode(context, uri)
+        val bitmap = ImportEngine.decode(context, uri, access)
         try {
           if (bitmap.width != width || bitmap.height != height ||
             !StitchRows.read(bitmap.asPixelBuffer(), 0, width, 1, check).whole.contentEquals(rows[index])) throw ImportFailure(index)

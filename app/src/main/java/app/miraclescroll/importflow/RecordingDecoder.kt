@@ -15,6 +15,7 @@ import kotlin.math.max
 internal class RecordingDecoder(
   private val context: Context,
   private val uri: Uri,
+  private val access: ImportAccess,
   private val checkActive: () -> Unit,
   private val owner: kotlinx.coroutines.Job
 ) {
@@ -36,7 +37,7 @@ internal class RecordingDecoder(
         validateSize(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT))
         val duration = format.getLong(MediaFormat.KEY_DURATION, 0L)
         if (duration <= 0L) throw ImportFailure()
-        checkDuration(duration)
+        access.recording(duration)
         val rotation = format.getInteger(MediaFormat.KEY_ROTATION, 0)
         if (rotation !in listOf(0, 90, 180, 270)) throw ImportFailure()
         format.setInteger(MediaFormat.KEY_ROTATION, 0)
@@ -94,7 +95,7 @@ internal class RecordingDecoder(
           val time = info.presentationTimeUs
           if (time < previous) throw ImportFailure()
           if (firstUs == Long.MIN_VALUE) firstUs = time
-          checkDuration(time - firstUs)
+          access.recording(time - firstUs)
           if (time > previous && wanted(time, duration - (time - firstUs))) {
             val format = codec.getOutputFormat(out)
             requireNotNull(codec.getOutputImage(out)).use { image ->

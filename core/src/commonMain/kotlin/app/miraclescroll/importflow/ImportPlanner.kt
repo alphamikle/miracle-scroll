@@ -2,6 +2,11 @@ package app.miraclescroll.importflow
 
 import app.miraclescroll.util.PixelBuffer
 import app.miraclescroll.util.StitchRows
+import kotlin.coroutines.cancellation.CancellationException
+
+internal fun importCancellationCheck(isCancelled: () -> Boolean): () -> Unit = {
+  if (isCancelled()) throw CancellationException("Import cancelled")
+}
 
 /** Copy a rectangle at its original scale. The source and destination share [x]. */
 class ImportPatch internal constructor(
@@ -46,16 +51,30 @@ object ImportPlanner {
    * pair must demonstrate forward motion. ImportFailure.pair identifies
    * the incoming page of an invalid join. False selects automatic ordering. */
   @Throws(ImportFailure::class)
-  fun orderedScreenshots(samples: List<RecordingSample>, manualOrder: Boolean = true): ImportPlan {
+  fun orderedScreenshots(samples: List<RecordingSample>, manualOrder: Boolean = true): ImportPlan =
+    orderedScreenshots(samples, manualOrder) { false }
+
+  /** Poll [isCancelled] during row sampling, overlap search and plan construction. */
+  @Throws(ImportFailure::class, CancellationException::class)
+  fun orderedScreenshots(
+    samples: List<RecordingSample>, manualOrder: Boolean, isCancelled: () -> Boolean
+  ): ImportPlan {
+    val checkActive = importCancellationCheck(isCancelled)
+    checkActive()
     val sketches = mutableListOf<ScreenshotSketch>()
     for ((i, sample) in samples.withIndex()) {
+      checkActive()
       if (sample.width != samples.first().width || sample.height != samples.first().height)
         throw ImportFailure(i)
-      if (!manualOrder && sketches.any { it.sample.luma.contentEquals(sample.luma) }) continue
-      val rows = StitchRows.read(LumaBuffer(sample), 0, RECORDING_COLUMNS, 1) {}.whole
+      if (!manualOrder && sketches.any {
+          checkActive()
+          it.sample.luma.contentEquals(sample.luma)
+        }) continue
+      val rows = StitchRows.read(LumaBuffer(sample), 0, RECORDING_COLUMNS, 1, checkActive).whole
       sketches += ScreenshotSketch(i, rows, sample)
     }
-    val layout = ScreenshotGraph.resolve(sketches, false, {}, {}, manualOrder)
+    val layout = ScreenshotGraph.resolve(sketches, false, checkActive, {}, manualOrder)
+    checkActive()
     val origin = layout.positions.first()
     val first = layout.pages.first().sample
     val height = layout.positions.last().toLong() - origin + first.height
@@ -87,6 +106,7 @@ object ImportPlanner {
     }
     boundaries += height.toInt()
     val pages = views.mapIndexed { i, view ->
+      checkActive()
       val start = boundaries[i]
       val end = boundaries[i + 1]
       if (start < view.position || start >= end || end > view.position + first.height) throw ImportFailure(i)

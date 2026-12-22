@@ -103,7 +103,7 @@ private inline fun <T> Context.readAsset(
   }
 }
 
-internal suspend fun Context.inspectSource(uri: Uri, recording: Boolean): ImportSource =
+internal suspend fun Context.inspectSource(uri: Uri, recording: Boolean, access: ImportAccess): ImportSource =
   readSource { signal ->
     checkSource(uri, recording)
     readAsset(uri, signal) { file ->
@@ -111,14 +111,14 @@ internal suspend fun Context.inspectSource(uri: Uri, recording: Boolean): Import
         val duration = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
         require(duration in 1..Int.MAX_VALUE.toLong())
         signal.throwIfCanceled()
-        checkDuration(duration * 1000L)
+        access.recording(duration * 1000L)
         ImportSource(uri, duration, frame(0))
       } else {
         // Decode the descriptor we just opened; using the URI here would reopen it without the signal.
         ImageDecoder.decodeBitmap(ImageDecoder.createSource { file }) { decoder, info, _ ->
           signal.throwIfCanceled()
           require(!info.isAnimated && info.size.width.toLong() * info.size.height <= 48_000_000L)
-          checkScreenshotHeight(info.size.height)
+          access.screenshot(info.size.height)
           val longestSide = maxOf(info.size.width, info.size.height)
           decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
           decoder.setOnPartialImageListener { false }
