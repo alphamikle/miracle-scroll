@@ -53,3 +53,21 @@ enum Inbox {
         return nil
     }
 }
+
+/// Own a shared batch until the enclosing sheet has finished dismissing.
+/// Quick Look can temporarily cover the review screen without ending the import.
+struct InboxQueue {
+    private(set) var active: URL?
+
+    mutating func claim(in root: URL? = Inbox.root) -> URL? {
+        guard active == nil, let folder = Inbox.next(in: root) else { return nil }
+        active = folder
+        return folder
+    }
+
+    mutating func finish() {
+        guard let active else { return }
+        try? FileManager.default.removeItem(at: active)
+        self.active = nil
+    }
+}

@@ -27,6 +27,7 @@ struct ImportReview: View {
     @State private var files: [URL] = []
     @State private var preview: URL?
     @State private var picks: [PhotosPickerItem] = []
+    @State private var initialized = false
     @State private var picking = false
     @State private var browsing = false
     @State private var showPremium = false
@@ -158,7 +159,8 @@ struct ImportReview: View {
             .sheet(isPresented: $showPremium) { PremiumSheet() }
             .interactiveDismissDisabled(work != nil)
             .task {
-                guard files.isEmpty, work == nil, preview == nil else { return }
+                guard !initialized else { return }
+                initialized = true
                 if let folder = input.folder {
                     run {
                         let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).sorted { $0.path < $1.path }
@@ -171,7 +173,6 @@ struct ImportReview: View {
                 work?.cancel()
                 player?.pause()
                 files.forEach(remove)
-                if let folder = input.folder { try? FileManager.default.removeItem(at: folder) }
             }
         }
     }

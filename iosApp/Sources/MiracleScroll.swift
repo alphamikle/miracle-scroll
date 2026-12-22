@@ -32,6 +32,7 @@ private struct LibraryView: View {
     @State private var captures: [Capture] = []
     @State private var path: [Capture] = []
     @State private var batch: Batch?
+    @State private var inbox = InboxQueue()
     @State private var showSettings = false
     @State private var error: String?
     @State private var pendingDelete: Capture?
@@ -96,7 +97,10 @@ private struct LibraryView: View {
                 })
             }
             .sheet(isPresented: $showSettings, onDismiss: receive) { AppSettings() }
-            .sheet(item: $batch, onDismiss: receive) { input in
+            .sheet(item: $batch, onDismiss: {
+                inbox.finish()
+                receive()
+            }) { input in
                 ImportReview(input: input, created: created)
             }
             .confirmationDialog("Delete from your library?", isPresented: Binding(
@@ -162,7 +166,7 @@ private struct LibraryView: View {
     }
 
     private func receive() {
-        guard batch == nil, !showSettings, path.isEmpty, let folder = Inbox.next(),
+        guard batch == nil, !showSettings, path.isEmpty, let folder = inbox.claim(),
               let first = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first else { return }
         let movie = UTType(filenameExtension: first.pathExtension)?.conforms(to: .movie) == true
         batch = Batch(folder: folder, video: movie)

@@ -36,6 +36,27 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
+    func testDismissAndPreviewCannotReopenActiveBatch() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = FileManager.default
+        let first = root.appendingPathComponent("first")
+        let second = root.appendingPathComponent("second")
+        try manager.createDirectory(at: first, withIntermediateDirectories: true)
+        try Data([0]).write(to: first.appendingPathComponent("image.png"))
+        var queue = InboxQueue()
+        XCTAssertEqual(queue.claim(in: root)?.path, first.path)
+        try manager.createDirectory(at: second, withIntermediateDirectories: true)
+        try Data([1]).write(to: second.appendingPathComponent("other.png"))
+        XCTAssertNil(queue.claim(in: root))
+        XCTAssertTrue(manager.fileExists(atPath: first.path))
+        queue.finish()
+        XCTAssertFalse(manager.fileExists(atPath: first.path))
+        XCTAssertEqual(queue.claim(in: root)?.path, second.path)
+        queue.finish()
+        XCTAssertNil(queue.claim(in: root))
+    }
+
     func testEmptyShareDoesNotBlockNextBatch() throws {
         let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

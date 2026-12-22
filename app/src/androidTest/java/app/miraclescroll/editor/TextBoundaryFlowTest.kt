@@ -63,6 +63,19 @@ class TextBoundaryFlowTest {
     }
   }
 
+  @Test fun addingASecondFingerImmediatelyCancelsTheDragBeforeGestureCancellation() = withGrid { scenario, _ ->
+    scenario.onActivity { it.crop.gesture(390, 240) }
+    scenario.await { it.findViewById<View>(R.id.textToolConfirm).isShown }
+    scenario.onActivity { activity ->
+      val crop = activity.crop
+      val start = requireNotNull(crop.textBoundary.boundary)
+      val box = start.box
+      crop.gesture((box.left + box.right) / 2, (box.top + box.bottom) / 2, 60, 0, secondFinger = true)
+      assertEquals(start, crop.textBoundary.boundary)
+      assertFalse(activity.editor.isShown)
+    }
+  }
+
   @Test fun movingToAnotherLabelReadsOnlyThatCropAndPreservesEveryOutsidePixel() = withGrid { scenario, source ->
     scenario.onActivity { activity ->
       val crop = activity.crop
@@ -202,7 +215,7 @@ class TextBoundaryFlowTest {
   }
 
   private fun LongScreenshotCropView.gesture(
-    x: Int, y: Int, dx: Int = 0, dy: Int = 0, cancel: Boolean = false
+    x: Int, y: Int, dx: Int = 0, dy: Int = 0, cancel: Boolean = false, secondFinger: Boolean = false
   ) {
     val state = requireNotNull(saveCropState())
     assertEquals(1.0, state.getDouble("scale"), 0.0)
@@ -216,8 +229,31 @@ class TextBoundaryFlowTest {
     val before = textBoundary.boundary
     send(MotionEvent.ACTION_DOWN, x, y)
     if (dx != 0 || dy != 0) send(MotionEvent.ACTION_MOVE, x + dx, y + dy)
-    if (cancel) assertNotEquals(before, textBoundary.boundary)
-    send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, x + dx, y + dy)
+    if (cancel || secondFinger) assertNotEquals(before, textBoundary.boundary)
+    if (secondFinger) {
+      val fingers = Array(2) { index ->
+        MotionEvent.PointerProperties().apply {
+          id = index
+          toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+      }
+      val positions = Array(2) { index ->
+        MotionEvent.PointerCoords().also { point ->
+          point.x = left + x + dx - index * 120
+          point.y = top + y + dy
+        }
+      }
+      fun sendBoth(action: Int) {
+        val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action, 2, fingers, positions,
+          0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try { assertTrue(dispatchTouchEvent(event)) } finally { event.recycle() }
+      }
+      sendBoth(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+      assertEquals(before, textBoundary.boundary)
+      sendBoth(MotionEvent.ACTION_CANCEL)
+    } else {
+      send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, x + dx, y + dy)
+    }
   }
 
   private fun withGrid(test: (ActivityScenario<EditorActivity>, Bitmap) -> Unit) {

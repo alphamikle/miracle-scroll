@@ -852,7 +852,7 @@ class LongScreenshotCropView @JvmOverloads constructor(
       pendingBadge = if (tappingText) null else badges.action(event.x, event.y)
     }
     if (event.pointerCount > 1 && event.actionMasked != MotionEvent.ACTION_CANCEL) {
-      textBoundary.release()
+      textBoundary.release(cancelled = true)
       pendingBadge = null
       tappingText = false
     }

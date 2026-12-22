@@ -14,6 +14,7 @@ import app.miraclescroll.editor.text.TextRegion
 import app.miraclescroll.editor.text.TextTemplate
 import app.miraclescroll.editor.text.closestRegion
 import app.miraclescroll.editor.text.exportedRegions
+import app.miraclescroll.editor.text.replacementRegion
 import app.miraclescroll.owned
 import app.miraclescroll.testApp
 import java.io.File
@@ -72,7 +73,40 @@ class TextHistoryTest {
     assertFalse(document.canRedo)
   }
 
-  @Test fun tapBeyondCapturedPatchReturnsLatestVisibleEditAndRespectsAdjacentLabel() = runBlocking {
+  @Test fun tapBeyondCapturedPatchReturnsLatestVisibleEditAndRespectsAdjacentLabel() = withCapturedLabels { image ->
+    val first = template(left)
+    val neighbor = template(right)
+    assertTrue(document.commit(first, "Mail"))
+    assertTrue(document.commit(neighbor, "Maps"))
+    assertSame(first, document.select(testApp, image, 19, 38))
+    assertSame(neighbor, document.select(testApp, image, 150, 38))
+    val resized = template(TextRegion("Mail", Rect(24, 12, 132, 68), lines = listOf(Rect(28, 20, 96, 56))))
+    assertTrue(document.commit(resized, "42"))
+    assertSame(resized, document.select(testApp, image, 19, 38))
+    assertSame(resized, document.select(testApp, image, 21, 38))
+    assertSame(neighbor, document.select(testApp, image, 151, 38))
+    document.undo()
+    assertSame(first, document.select(testApp, image, 19, 38))
+  }
+
+  @Test fun directReplacementHitWinsWithinNeighborReachAndKeepsColumnsDistinct() = withCapturedLabels { image ->
+    val moved = template(left).copy(alignment = Layout.Alignment.ALIGN_OPPOSITE)
+    val neighbor = template(right)
+    assertTrue(document.commit(moved, "Mail"))
+    assertTrue(document.commit(neighbor, "Maps"))
+    // The new end-aligned word reaches the left margin of the second column.
+    val x = 136
+    val y = 38
+    assertSame(right, closestRegion(labels, x, y))
+    assertFalse(right.lines.single().contains(x, y))
+    val line = requireNotNull(document.edits.first().replacementRegion()).lines.single()
+    assertTrue(line.contains(x, y))
+    assertSame(moved, document.select(testApp, image, x, y))
+    assertSame(neighbor, document.select(testApp, image, 151, y))
+    assertSame(neighbor, document.select(testApp, image, 142, y))
+  }
+
+  private fun withCapturedLabels(test: suspend (LongScreenshotCropView.Image) -> Unit) = runBlocking {
     val files = PngFiles()
     try {
       val file = Bitmap.createBitmap(280, 88, Bitmap.Config.ARGB_8888).owned { source ->
@@ -86,19 +120,7 @@ class TextHistoryTest {
         assertEquals(labels, CaptureTextStore.read(testApp, file, null, 280, 88))
         val image = requireNotNull(LongScreenshotCropView.Image.decode(file))
         image.preview.owned {
-          val first = template(left)
-          val neighbor = template(right)
-          assertTrue(document.commit(first, "Mail"))
-          assertTrue(document.commit(neighbor, "Maps"))
-          assertSame(first, document.select(testApp, image, 19, 38))
-          assertSame(neighbor, document.select(testApp, image, 150, 38))
-          val resized = template(TextRegion("Mail", Rect(24, 12, 132, 68), lines = listOf(Rect(28, 20, 96, 56))))
-          assertTrue(document.commit(resized, "42"))
-          assertSame(resized, document.select(testApp, image, 19, 38))
-          assertSame(resized, document.select(testApp, image, 21, 38))
-          assertSame(neighbor, document.select(testApp, image, 151, 38))
-          document.undo()
-          assertSame(first, document.select(testApp, image, 19, 38))
+          test(image)
         }
       } finally {
         CaptureTextStore.remove(file)

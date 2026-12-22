@@ -139,10 +139,23 @@ internal class TextDocument {
         val index = cache.captured(app, image, hasAccess)
         if (!hasAccess()) return@withLock null
         val known = closestRegion(index, x, y)
+        val capturedHit = known != null && known.lines.ifEmpty { listOf(known.bounds) }.any { it.contains(x, y) }
+        // A replacement can extend into another column's detection radius.
+        // Only its visible lines, never its padding, outrank a nearby original.
+        if (!capturedHit) {
+          for (i in existing.indices.reversed()) {
+            val edit = existing[i]
+            if (!edit.template.bounds.contains(x, y)) continue
+            val replacement = edit.replacementRegion() ?: continue
+            if (replacement.lines.any { it.contains(x, y) } && existing.visibleTemplate(i) === edit.template) {
+              return@withLock edit.template
+            }
+          }
+        }
         // A captured line can extend past its fitted patch. Resolve that line
         // before sampling the original pixels, even on a near miss.
         if (known != null) existing.matchingEdit(known)?.let { return@withLock it }
-        if (known == null || known.lines.ifEmpty { listOf(known.bounds) }.none { it.contains(x, y) }) {
+        if (!capturedHit) {
           val direct = existing.indexOfLast { it.template.bounds.contains(x, y) }
           if (direct >= 0) return@withLock existing.visibleTemplate(direct)
         }
