@@ -18,10 +18,10 @@ Importing files works without enabling a service. For live capture, follow the s
 
 ## Build
 
-Use JDK 17, Android SDK 36 and the Gradle wrapper. Set ANDROID_HOME to the SDK directory.
+Community uses the shared Kotlin Multiplatform engine and an offline provider. Use JDK 17, Android SDK 36 and the Gradle wrapper. Set ANDROID_HOME to the SDK directory.
 
 ```sh
-./gradlew :app:assembleRelease :app:testReleaseUnitTest :app:lintVitalRelease
+./gradlew :core:jvmTest :app:assembleRelease :app:testReleaseUnitTest :app:lintVitalRelease
 ```
 
 The unsigned APK is in `app/build/outputs/apk/release/`. For development use `./gradlew :app:assembleDebug`. Run `./gradlew :app:connectedDebugAndroidTest` on a clean test emulator. The instrumentation suite checks first-launch access, watermark customization and the absence of network, billing and ad ID permissions.

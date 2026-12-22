@@ -1,0 +1,151 @@
+import UIKit
+
+final class EditorOverlay: UIView {
+    var document: EditorFrame?
+    var imageRect = CGRect.zero
+    var selection: CGRect?
+    var loupe: (point: CGPoint, row: Int32, locked: Bool)?
+
+    private var scale: CGFloat { imageRect.width / CGFloat(document?.image.width ?? 1) }
+
+    private func y(_ row: Int32) -> CGFloat {
+        imageRect.minY + CGFloat(row) * scale
+    }
+
+    private func band(_ start: Int32, _ end: Int32) -> CGRect {
+        CGRect(x: imageRect.minX, y: y(start), width: imageRect.width, height: y(end) - y(start))
+    }
+
+    private func handle(_ grip: EditorGrip, _ frame: EditorFrame) -> CGPoint {
+        switch grip {
+        case .top: return CGPoint(x: bounds.width * 0.23, y: y(frame.start))
+        case .bottom: return CGPoint(x: bounds.width * 0.77, y: y(frame.end))
+        case .move: return CGPoint(x: bounds.midX, y: (y(frame.start) + y(frame.end)) / 2)
+        }
+    }
+
+    func grip(at point: CGPoint) -> EditorGrip? {
+        guard let frame = document, frame.tool != .text else { return nil }
+        for grip in [EditorGrip.top, .bottom, .move] {
+            if grip == .move && frame.selected == nil { continue }
+            let center = handle(grip, frame)
+            if abs(point.y - center.y) <= 23 && abs(point.x - center.x) <= 32 { return grip }
+        }
+        let top = abs(point.y - y(frame.start))
+        let bottom = abs(point.y - y(frame.end))
+        if min(top, bottom) <= 13 { return top <= bottom ? .top : .bottom }
+        return nil
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let frame = document, scale > 0, let context = UIGraphicsGetCurrentContext() else { return }
+        drawImage(frame.image, in: imageRect, clip: bounds)
+        context.setFillColor(UIColor.black.withAlphaComponent(0.58).cgColor)
+        for mask in [band(0, frame.top), band(frame.bottom, Int32(frame.image.height))] {
+            let visible = mask.intersection(bounds)
+            if !visible.isEmpty { context.fill(visible) }
+        }
+        for cut in frame.cuts {
+            let area = band(cut.top, cut.bottom).intersection(bounds)
+            guard !area.isEmpty else { continue }
+            context.saveGState()
+            context.clip(to: area)
+            context.setFillColor(UIColor.systemOrange.withAlphaComponent(0.32).cgColor)
+            context.fill(area)
+            context.setStrokeColor(UIColor.systemOrange.withAlphaComponent(0.65).cgColor)
+            context.setLineWidth(1)
+            for x in stride(from: area.minX - area.height, through: area.maxX, by: 12) {
+                context.move(to: CGPoint(x: x, y: area.maxY))
+                context.addLine(to: CGPoint(x: x + area.height, y: area.minY))
+            }
+            context.strokePath()
+            context.restoreGState()
+        }
+
+        if frame.tool == .text {
+            if let selection {
+                let area = selection.applying(CGAffineTransform(scaleX: scale, y: scale))
+                    .offsetBy(dx: imageRect.minX, dy: imageRect.minY)
+                let path = UIBezierPath(roundedRect: area.insetBy(dx: -3, dy: -3), cornerRadius: 4)
+                UIColor.systemTeal.withAlphaComponent(0.2).setFill()
+                path.fill()
+                UIColor.systemTeal.setStroke()
+                path.lineWidth = 2
+                path.stroke()
+            }
+            return
+        }
+
+        let color: UIColor = frame.selected == nil ? .systemTeal : .systemOrange
+        for grip in [EditorGrip.top, .bottom, .move] {
+            if grip == .move && frame.selected == nil { continue }
+            let center = handle(grip, frame)
+            guard center.y >= -22, center.y <= bounds.height + 22 else { continue }
+            context.saveGState()
+            context.setShadow(offset: CGSize(width: 0, height: 1), blur: 4,
+                              color: UIColor.black.withAlphaComponent(0.45).cgColor)
+            color.setFill()
+            if grip != .move {
+                context.fill(CGRect(x: 0, y: center.y - 1, width: bounds.width, height: 2))
+            }
+            let pill = CGRect(x: center.x - 25, y: center.y - 14, width: 50, height: 28)
+            UIBezierPath(roundedRect: pill, cornerRadius: 14).fill()
+            context.restoreGState()
+            let symbol = grip == .move ? "arrow.up.and.down" : "equal"
+            let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)
+            if let icon = UIImage(systemName: symbol, withConfiguration: config)?.withTintColor(.black) {
+                icon.draw(at: CGPoint(x: center.x - icon.size.width / 2, y: center.y - icon.size.height / 2))
+            }
+        }
+        if let loupe { drawLoupe(frame.image, at: loupe.point, row: loupe.row, locked: loupe.locked, in: context) }
+    }
+
+    private func drawImage(_ image: CGImage, in target: CGRect, clip: CGRect) {
+        let factor = target.width / CGFloat(image.width)
+        let visible = clip.intersection(target)
+        guard !visible.isEmpty else { return }
+        let native = visible.offsetBy(dx: -target.minX, dy: -target.minY)
+            .applying(CGAffineTransform(scaleX: 1 / factor, y: 1 / factor)).integral
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let part = image.cropping(to: native) else { return }
+        let destination = native.applying(CGAffineTransform(scaleX: factor, y: factor))
+            .offsetBy(dx: target.minX, dy: target.minY)
+        UIImage(cgImage: part).draw(in: destination)
+    }
+
+    private func drawLoupe(_ image: CGImage, at point: CGPoint, row: Int32,
+                           locked: Bool, in context: CGContext) {
+        let width = min(bounds.width - 16, 196)
+        let center = min(max(point.x, width / 2 + 8), bounds.width - width / 2 - 8)
+        let top = point.y > 156 ? point.y - 144 : min(bounds.maxY - 98, point.y + 54)
+        let box = CGRect(x: center - width / 2, y: top, width: width, height: 90)
+        let outline = UIBezierPath(roundedRect: box, cornerRadius: 16)
+        context.saveGState()
+        outline.addClip()
+        UIColor.black.setFill()
+        context.fill(box)
+        context.interpolationQuality = .none
+        let magnification = max(2, scale * 3)
+        let column = min(CGFloat(image.width), max(0, (point.x - imageRect.minX) / scale))
+        let target = CGRect(x: center - column * magnification, y: box.midY - CGFloat(row) * magnification,
+                            width: CGFloat(image.width) * magnification, height: CGFloat(image.height) * magnification)
+        drawImage(image, in: target, clip: box)
+        let accent: UIColor = locked ? .systemGreen : .systemTeal
+        accent.setFill()
+        context.fill(CGRect(x: box.minX, y: box.midY - 1, width: width, height: 2))
+        let label = "\(row) px" as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: UIColor.white
+        ]
+        let size = label.size(withAttributes: attributes)
+        UIColor.black.withAlphaComponent(0.78).setFill()
+        let badge = CGRect(x: center - size.width / 2 - 8, y: top + 5, width: size.width + 16, height: 24)
+        UIBezierPath(roundedRect: badge, cornerRadius: 12).fill()
+        label.draw(at: CGPoint(x: center - size.width / 2, y: badge.midY - size.height / 2), withAttributes: attributes)
+        context.restoreGState()
+        accent.setStroke()
+        outline.lineWidth = 2
+        outline.stroke()
+    }
+}
