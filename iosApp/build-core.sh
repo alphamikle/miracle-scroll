@@ -9,4 +9,4 @@ case "$PLATFORM_NAME" in
   iphoneos) target=IosArm64 ;;
   *) exit 1 ;;
 esac
-./gradlew --max-workers 4 ":core:link${CONFIGURATION}Framework${target}"
+./gradlew -PcoreOnly=true --max-workers 4 ":core:link${CONFIGURATION}Framework${target}"

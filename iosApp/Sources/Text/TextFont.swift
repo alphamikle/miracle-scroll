@@ -136,14 +136,15 @@ struct TextFont {
         return best
     }
 
-    func fit(_ text: String, in box: CGSize, centerX: CGFloat, imageWidth: CGFloat) throws -> Line? {
+    func fit(_ text: String, in box: CGSize, centerX: CGFloat, imageWidth: CGFloat,
+             centerInBox: Bool) throws -> Line? {
         if text.allSatisfy(\.isWhitespace) { return nil }
         let transform = CGAffineTransform(scaleX: original.scale, y: original.scale)
         let before = CTLineGetImageBounds(original.run, nil).applying(transform)
             .offsetBy(dx: original.baseline.x, dy: 0)
         let left = centerX - box.width / 2
         let right = imageWidth - centerX - box.width / 2
-        let centered = abs(left - right) <= max(4, size / 6)
+        let centered = centerInBox || abs(left - right) <= max(4, size / 6)
         let rightAligned = right < size * 1.5 && left - right > size / 2
         for scale in [1.0, 0.96, 0.92, 0.88] {
             let face = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * scale, nil, nil)

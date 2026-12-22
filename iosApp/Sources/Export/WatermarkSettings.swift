@@ -41,7 +41,6 @@ struct WatermarkSettings: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .disabled(!loaded || importing)
-        .tint(.teal)
         .navigationTitle("Watermarks")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

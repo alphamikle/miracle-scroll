@@ -64,6 +64,7 @@ private struct LibraryView: View {
                                             }
                                         Text(item.date.formatted(date: .abbreviated, time: .shortened))
                                             .font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(2).multilineTextAlignment(.leading)
                                     }
                                 }
                                 .buttonStyle(.plain)

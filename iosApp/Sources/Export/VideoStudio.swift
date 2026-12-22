@@ -92,7 +92,6 @@ struct VideoStudio: View {
             }
             .onDisappear { exportTask?.cancel() }
         }
-        .tint(.teal)
     }
 
     @ViewBuilder

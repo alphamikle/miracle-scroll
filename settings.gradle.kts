@@ -20,6 +20,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Miracle Scroll"
-include(":app")
-
 include(":core")
+if (providers.gradleProperty("coreOnly").orNull != "true") include(":app")

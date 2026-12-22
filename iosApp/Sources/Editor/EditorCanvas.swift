@@ -26,6 +26,9 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     private var fit: CGFloat = 1
     private var drag: EditorDrag?
     private var hit: EditorGrip?
+    private var textHit: TextArea.Grip?
+    private var textDrag: TextArea?
+    private var previousView: (point: CGPoint, zoom: CGFloat)?
     private var dragOffset: CGFloat = 0
     private weak var activePan: UIPanGestureRecognizer?
     private var autoScroll: CADisplayLink?
@@ -76,9 +79,18 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         paint.document = frame
         paint.selection = selection
         paint.setNeedsDisplay()
+        if selection == nil, let previousView {
+            self.previousView = nil
+            center(at: previousView.point, zoom: previousView.zoom)
+        }
         if let jump, lastJump != jump.id, !bounds.isEmpty {
             lastJump = jump.id
             switch jump.destination {
+            case .textArea:
+                guard let selection else { return }
+                if previousView == nil { previousView = (focus, scroll.zoomScale) }
+                let zoom = min(bounds.width * 0.68 / selection.width, bounds.height * 0.6 / selection.height)
+                center(at: selection.centerPoint, zoom: min(scroll.maximumZoomScale, zoom))
             case .overview:
                 center(at: surface.bounds.centerPoint, zoom: scroll.minimumZoomScale)
             case .width:
@@ -123,8 +135,8 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     private func updateInsets() {
-        let x = max(12, (bounds.width - scroll.contentSize.width) / 2)
-        let y = max(28, (bounds.height - scroll.contentSize.height) / 2)
+        let x = max(paint.selection == nil ? 12 : 36, (bounds.width - scroll.contentSize.width) / 2)
+        let y = max(paint.selection == nil ? 28 : 36, (bounds.height - scroll.contentSize.height) / 2)
         let inset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
         if scroll.contentInset != inset { scroll.contentInset = inset }
     }
@@ -139,7 +151,7 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        session.overview = scale < fit && abs(scale - scrollView.minimumZoomScale) < 0.00001
+        session.overview = paint.selection == nil && scale < fit && abs(scale - scrollView.minimumZoomScale) < 0.00001
     }
 
     private func refresh() {
@@ -161,6 +173,7 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     @objc private func selectAt(_ gesture: UITapGestureRecognizer) {
         let point = gesture.location(in: surface)
+        guard paint.selection == nil else { return }
         if session.overview, point.y >= 0, point.y < surface.bounds.height {
             session.navigate(.row(Int32(point.y)))
             return
@@ -168,9 +181,6 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         guard surface.bounds.contains(point) else { return }
         let frame = session.frame
         if frame.tool == .text {
-            guard frame.plan.keptRows.contains(where: {
-                CGFloat($0.top) <= point.y && point.y < CGFloat($0.bottom)
-            }) else { return }
             onText?(point)
         } else if let cut = frame.cuts.last(where: {
             CGFloat($0.top) <= point.y && point.y < CGFloat($0.bottom)
@@ -182,11 +192,32 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        hit = paint.grip(at: touch.location(in: paint))
-        return hit != nil
+        // A second touch during a drag must not replace the active handle.
+        guard textDrag == nil, drag == nil else { return false }
+        let point = touch.location(in: paint)
+        textHit = paint.textGrip(at: point)
+        hit = paint.grip(at: point)
+        return hit != nil || textHit != nil
     }
 
     @objc private func adjust(_ pan: UIPanGestureRecognizer) {
+        if let textHit, let area = session.textArea {
+            if pan.state == .began {
+                scroll.setContentOffset(scroll.contentOffset, animated: false)
+                scroll.pinchGestureRecognizer?.isEnabled = false
+                session.setTextDragging(true)
+                textDrag = area
+            }
+            guard let start = textDrag else { return }
+            let rect = start.adjusted(textHit, translation: pan.translation(in: self), scale: scroll.zoomScale)
+            session.textArea?.rect = rect
+            paint.selection = rect
+            paint.setNeedsDisplay()
+            if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
+                finishTextDrag(cancelled: pan.state != .ended)
+            }
+            return
+        }
         if pan.state == .began, let hit {
             scroll.setContentOffset(scroll.contentOffset, animated: false)
             scroll.pinchGestureRecognizer?.isEnabled = false
@@ -216,6 +247,14 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         paint.setNeedsDisplay()
     }
 
+    private func finishTextDrag(cancelled: Bool) {
+        if cancelled { session.textArea = textDrag }
+        textDrag = nil
+        textHit = nil
+        scroll.pinchGestureRecognizer?.isEnabled = true
+        session.setTextDragging(false)
+    }
+
     private func finishDrag(cancelled: Bool) {
         autoScroll?.invalidate()
         autoScroll = nil
@@ -229,6 +268,7 @@ final class EditorViewport: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil, textDrag != nil { finishTextDrag(cancelled: true) }
         if window == nil, drag != nil { finishDrag(cancelled: true) }
     }
 

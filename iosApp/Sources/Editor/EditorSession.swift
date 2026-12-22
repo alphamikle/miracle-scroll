@@ -93,7 +93,7 @@ struct EditorDrag {
 @Observable
 final class EditorSession {
     enum Destination {
-        case width, overview, row(Int32)
+        case width, overview, row(Int32), textArea
     }
 
     struct Jump {
@@ -111,6 +111,7 @@ final class EditorSession {
     @ObservationIgnored var visibleRows: Range<Int32> = 0..<0
     @ObservationIgnored var scale: CGFloat = 1
     @ObservationIgnored var snaps: SnapRows?
+    var textArea: TextArea?
     var snapping = true
     var overview = false
 
@@ -121,6 +122,17 @@ final class EditorSession {
     var canRedo: Bool { !forward.isEmpty }
     var canUndo: Bool { !history.isEmpty }
     var canAdd: Bool { frame.cuts.count < Int(CutoutGeometry.shared.MAX_CUTOUTS) }
+
+    /// Cancel the innermost action. An in-flight OCR or save must leave the edit history intact.
+    func cancel(operation: Task<Void, Never>?, close: () -> Void) {
+        if let operation {
+            operation.cancel()
+        } else if textArea != nil {
+            textArea = nil
+        } else {
+            close()
+        }
+    }
 
     func navigate(_ destination: Destination) {
         if case .overview = destination { overview = true } else { overview = false }
@@ -176,6 +188,10 @@ final class EditorSession {
         frame = EditorFrame(image: frame.image, bottom: Int32(frame.image.height))
         edge = .top
         navigate(.width)
+    }
+
+    func setTextDragging(_ active: Bool) {
+        dragging = active
     }
 
     func beginDrag(_ grip: EditorGrip) {

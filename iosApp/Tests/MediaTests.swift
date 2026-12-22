@@ -18,6 +18,14 @@ final class MediaTests: XCTestCase {
         try FileManager.default.removeItem(at: folder)
     }
 
+    func testLumaCrossesTheFrameworkBoundaryWithoutBorrowingTheSource() {
+        var data = Data([0, 1, 127, 128, 254, 255])
+        let values = SampleBytes.shared.doCopy(data: data)
+        data.resetBytes(in: 0..<data.count)
+        XCTAssertEqual((0..<values.size).map { UInt8(bitPattern: values.get(index: $0)) },
+                       [0, 1, 127, 128, 254, 255])
+    }
+
     func testShuffledScreenshotsKeepNativePixelsAndOnlyOuterToolbars() async throws {
         let first = try screenshot(0)
         let middle = try screenshot(180, rotated: true)

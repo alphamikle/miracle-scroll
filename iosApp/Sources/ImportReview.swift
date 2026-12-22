@@ -1,4 +1,5 @@
 import PhotosUI
+import QuickLook
 import SwiftUI
 import AVKit
 import ScrollCore
@@ -24,6 +25,7 @@ struct ImportReview: View {
     @EnvironmentObject private var store: PremiumStore
     @Environment(\.dismiss) private var dismiss
     @State private var files: [URL] = []
+    @State private var preview: URL?
     @State private var picks: [PhotosPickerItem] = []
     @State private var picking = false
     @State private var browsing = false
@@ -56,7 +58,19 @@ struct ImportReview: View {
                         ForEach(Array(files.enumerated()), id: \.element) { index, file in
                             HStack(spacing: 2) {
                                 Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 25)
-                                Thumbnail(file: file).frame(width: 62, height: 94).clipShape(RoundedRectangle(cornerRadius: 7))
+                                Button {
+                                    preview = file
+                                } label: {
+                                    Thumbnail(file: file)
+                                        .frame(width: 72, height: 100)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(alignment: .bottomTrailing) {
+                                            Image(systemName: "plus.magnifyingglass")
+                                                .font(.caption.bold()).padding(5)
+                                                .foregroundStyle(.primary)
+                                                .background(.regularMaterial, in: Circle()).padding(3)
+                                        }
+                                }.accessibilityLabel("Preview screenshot \(index + 1)")
                                 Spacer()
                                 Button { move(index, -1) } label: {
                                     Image(systemName: "arrow.up").frame(width: 44, height: 44).contentShape(Rectangle())
@@ -109,6 +123,7 @@ struct ImportReview: View {
                     .buttonStyle(.borderedProminent).controlSize(.large).padding().background(.bar)
                 }
             }
+            .quickLookPreview($preview, in: files)
             .photosPicker(isPresented: $picking, selection: $picks, maxSelectionCount: input.video ? 1 : nil,
                           selectionBehavior: .ordered, matching: input.video ? .videos : .images, preferredItemEncoding: .current)
             .onChange(of: picks) { _, values in
@@ -143,7 +158,7 @@ struct ImportReview: View {
             .sheet(isPresented: $showPremium) { PremiumSheet() }
             .interactiveDismissDisabled(work != nil)
             .task {
-                guard files.isEmpty, work == nil else { return }
+                guard files.isEmpty, work == nil, preview == nil else { return }
                 if let folder = input.folder {
                     run {
                         let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).sorted { $0.path < $1.path }
@@ -152,6 +167,7 @@ struct ImportReview: View {
                 } else { picking = true }
             }
             .onDisappear {
+                guard preview == nil, !picking, !browsing, !showPremium else { return }
                 work?.cancel()
                 player?.pause()
                 files.forEach(remove)
@@ -188,7 +204,7 @@ struct ImportReview: View {
     private func accept(_ urls: [URL]) async throws {
         guard !Task.isCancelled else { urls.forEach(remove); return }
         if input.video {
-            guard let url = urls.first else { throw LibraryIssue.missing }
+            guard urls.count == 1, let url = urls.first else { throw LibraryIssue.missing }
             player?.pause()
             files.forEach(remove)
             files = [url]

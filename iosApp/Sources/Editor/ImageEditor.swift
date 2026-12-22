@@ -11,7 +11,7 @@ struct ImageEditor: View {
     @State private var operation: Task<Void, Never>?
     @State private var activity = ""
     @State private var errorMessage: String?
-    @State private var line: SelectedLine?
+    @State private var confirmed: TextRegion?
 
     init(image: CGImage, access: AccessPolicy, onSave: @escaping @MainActor (CGImage) async throws -> Void,
          onCancel: @escaping () -> Void, onPremium: @escaping () -> Void) {
@@ -27,7 +27,7 @@ struct ImageEditor: View {
         let plan = frame.plan
         NavigationStack {
             VStack(spacing: 0) {
-                EditorCanvas(session: session, selection: line?.target.rect, onText: recognize)
+                EditorCanvas(session: session, selection: session.textArea?.rect, onText: propose)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(operation == nil)
                     .overlay {
@@ -38,8 +38,13 @@ struct ImageEditor: View {
                         }
                     }
                 Divider()
-                EditorControls(session: session, access: access, onPremium: onPremium)
-                    .disabled(session.dragging)
+                if let area = session.textArea {
+                    areaControls(area)
+                        .disabled(session.dragging)
+                } else {
+                    EditorControls(session: session, access: access, onPremium: onPremium)
+                        .disabled(session.dragging)
+                }
             }
             .disabled(operation != nil)
             .navigationTitle("Edit Screenshot")
@@ -47,12 +52,14 @@ struct ImageEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        operation?.cancel()
-                        onCancel()
+                        session.cancel(operation: operation, close: onCancel)
                     }
+                    .disabled(session.textArea != nil && session.dragging)
                 }
                 ToolbarItem(placement: .principal) {
-                    if plan.keptHeight > 0 {
+                    if session.textArea != nil {
+                        Text("Select Text").font(.headline)
+                    } else if plan.keptHeight > 0 {
                         Text(verbatim: "\(frame.image.width) × \(plan.keptHeight)")
                             .font(.subheadline.weight(.medium).monospacedDigit())
                             .lineLimit(1)
@@ -63,16 +70,19 @@ struct ImageEditor: View {
                     }
                 }
                 ToolbarItemGroup(placement: .confirmationAction) {
-                    Button("Undo", systemImage: "arrow.uturn.backward", action: session.undo)
-                        .labelStyle(.iconOnly)
-                        .disabled(!session.canUndo || operation != nil || session.dragging)
-                    if session.canRedo {
+                    if let area = session.textArea {
+                        Button("Confirm") { confirm(area.rect) }
+                            .disabled(operation != nil || session.dragging)
+                    } else {
+                        Button("Undo", systemImage: "arrow.uturn.backward", action: session.undo)
+                            .labelStyle(.iconOnly)
+                            .disabled(!session.canUndo || operation != nil || session.dragging)
                         Button("Redo", systemImage: "arrow.uturn.forward", action: session.redo)
                             .labelStyle(.iconOnly)
-                            .disabled(operation != nil || session.dragging)
+                            .disabled(!session.canRedo || operation != nil || session.dragging)
+                        Button("Save") { save(frame.image, plan: plan) }
+                            .disabled(plan.keptHeight == 0 || operation != nil || session.dragging)
                     }
-                    Button("Save") { save(frame.image, plan: plan) }
-                        .disabled(plan.keptHeight == 0 || operation != nil || session.dragging)
                 }
             }
         }
@@ -81,12 +91,13 @@ struct ImageEditor: View {
             if !Task.isCancelled, session.frame.image === frame.image { session.snaps = snaps }
         }
         .onDisappear { operation?.cancel() }
-        .sheet(item: $line) { selection in
-            LineEditor(image: frame.image, target: selection.target) { edited in
+        .sheet(item: $confirmed) { region in
+            LineEditor(image: frame.image, region: region) { edited in
                 session.replaceImage(edited)
-                line = nil
+                confirmed = nil
+                session.textArea = nil
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents(region.lines.count == 1 ? [.medium, .large] : [.large])
         }
         .alert("Couldn’t complete edit", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
@@ -97,22 +108,57 @@ struct ImageEditor: View {
         }
     }
 
-    private func recognize(_ point: CGPoint) {
-        guard operation == nil, access.canEditText else { return }
+    private func areaControls(_ area: TextArea) -> some View {
+        VStack(spacing: 4) {
+            Text("Drag the box to move it or a corner to resize it. Pinch to zoom.")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Reset", systemImage: "arrow.counterclockwise") {
+                    session.textArea?.rect = area.original
+                    session.navigate(.textArea)
+                }
+                Spacer()
+                Text("\(Int(area.rect.width)) × \(Int(area.rect.height)) px")
+                    .font(.caption.monospacedDigit())
+                Spacer()
+                Button("Fit selection", systemImage: "viewfinder") { session.navigate(.textArea) }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private func propose(_ point: CGPoint) {
         let frame = session.frame
+        guard operation == nil, access.canEditText, session.textArea == nil,
+              let limit = frame.textLimit(at: point) else { return }
+        activity = "Finding text…"
+        operation = Task {
+            defer { operation = nil }
+            let target = try? await TextEditing.recognize(frame.image, at: point, limit: limit)
+            guard !Task.isCancelled else { return }
+            session.textArea = TextArea(limit: limit, at: point, suggested: target?.rect)
+            session.navigate(.textArea)
+        }
+    }
+
+    private func confirm(_ rect: CGRect) {
+        let frame = session.frame
+        guard operation == nil, access.canEditText,
+              frame.textLimit(at: rect.origin)?.contains(rect) == true else { return }
         activity = "Reading text…"
         operation = Task {
             defer { operation = nil }
             do {
-                let target = try await TextEditing.recognize(frame.image, at: point)
+                let region = try await TextEditing.confirm(frame.image, bounds: rect)
                 try Task.checkCancellation()
-                guard frame.plan.keptRows.contains(where: {
-                    target.rect.minY >= CGFloat($0.top) && target.rect.maxY <= CGFloat($0.bottom)
-                }) else {
-                    errorMessage = "The line crosses a crop or cutout. Adjust its edges to include the entire line."
-                    return
-                }
-                line = SelectedLine(target: target)
+                guard session.textArea?.rect == rect else { return }
+                confirmed = region
             } catch {
                 if !Task.isCancelled { errorMessage = error.localizedDescription }
             }
@@ -141,14 +187,9 @@ private extension EditorPixels {
     static func export(_ image: CGImage, plan: CropPlan) async -> CGImage? { render(image, plan: plan) }
 }
 
-private struct SelectedLine: Identifiable {
-    let id = UUID()
-    let target: TextTarget
-}
-
 private struct LineEditor: View {
     let image: CGImage
-    let target: TextTarget
+    let region: TextRegion
     let apply: (CGImage) -> Void
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
@@ -159,27 +200,38 @@ private struct LineEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Original line") {
-                    if let preview = image.cropping(to: target.rect.insetBy(dx: -4, dy: -4).integral) {
+                Section("Original text") {
+                    if let preview = image.cropping(to: region.bounds) {
                         Image(decorative: preview, scale: 1)
                             .resizable().scaledToFit().frame(maxHeight: 64)
                     }
-                    Text(target.text).foregroundStyle(.secondary)
+                    Text(region.text).foregroundStyle(.secondary)
                 }
                 Section {
-                    TextField("Replacement", text: $draft)
-                        .focused($focused)
-                        .submitLabel(.done)
-                        .onSubmit(replace)
-                        .disabled(operation != nil)
+                    Group {
+                        if region.lines.count == 1 {
+                            TextField("Replacement", text: $draft)
+                                .submitLabel(.done)
+                                .onSubmit(replace)
+                        } else {
+                            TextField("Replacement", text: $draft, axis: .vertical)
+                                .lineLimit(2...8)
+                        }
+                    }
+                    .focused($focused)
+                    .disabled(operation != nil)
                     if let failure { Text(failure).foregroundStyle(.red) }
                 } header: {
                     Text("New text")
                 } footer: {
-                    Text("Leave blank to erase the line.")
+                    if region.lines.count == 1 {
+                        Text("Leave blank to erase the line.")
+                    } else {
+                        Text("Use Return to separate up to \(region.lines.count) lines. Omitted lines will be erased.")
+                    }
                 }
             }
-            .navigationTitle("Edit Line")
+            .navigationTitle("Edit Text")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -190,25 +242,25 @@ private struct LineEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if operation != nil { ProgressView() }
-                    else { Button("Apply", action: replace).disabled(draft == target.text) }
+                    else { Button("Apply", action: replace).disabled(draft == region.text) }
                 }
             }
         }
         .interactiveDismissDisabled(operation != nil)
         .onAppear {
-            draft = target.text
+            draft = region.text
             focused = true
         }
         .onDisappear { operation?.cancel() }
     }
 
     private func replace() {
-        guard draft != target.text, operation == nil else { return }
+        guard draft != region.text, operation == nil else { return }
         failure = nil
         operation = Task {
             defer { operation = nil }
             do {
-                let result = try await TextEditing.replace(image, target: target, with: draft)
+                let result = try await TextEditing.replace(image, region: region, with: draft)
                 try Task.checkCancellation()
                 apply(result)
             } catch {

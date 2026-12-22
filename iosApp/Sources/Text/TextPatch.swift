@@ -61,13 +61,49 @@ final class TextBitmap {
 }
 
 enum TextPatch {
-    static func render(_ image: CGImage, area: CGRect, target: TextTarget, replacement: String) throws -> CGImage {
-        let full = InkRect(area)
+    static func render(_ image: CGImage, region: TextRegion, replacement: String,
+                       useFullWidth: Bool) throws -> CGImage {
+        try Task.checkCancellation()
+        let lines = region.lines
+        guard !lines.isEmpty else { throw TextEditingError.noText }
+        let replacements = replacement.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard replacements.count <= lines.count else { throw TextEditingError.doesNotFit }
+        for i in lines.indices {
+            let line = lines[i]
+            guard !line.rect.isEmpty, region.bounds.contains(line.rect.integral),
+                  i == 0 || lines[i - 1].rect.maxY <= line.rect.minY else {
+                throw TextEditingError.outsideImage
+            }
+            guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TextEditingError.unclearInk
+            }
+        }
+        if region.text == replacement { return image }
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+        let output = try TextBitmap(width: image.width, height: image.height, space: space)
+        output.context.setBlendMode(.copy)
+        output.context.draw(image, in: output.bounds)
+        for i in lines.indices {
+            try Task.checkCancellation()
+            let text = i < replacements.count ? String(replacements[i]) : ""
+            if text == lines[i].text { continue }
+            let band = region.band(i)
+            try draw(image, target: lines[i], replacement: text, clip: band, useFullWidth: useFullWidth,
+                     space: space, output: output)
+        }
+        guard let edited = output.context.makeImage() else { throw TextEditingError.imageUnavailable }
+        return edited
+    }
+
+    private static func draw(_ image: CGImage, target: TextTarget, replacement: String, clip: CGRect,
+                             useFullWidth: Bool, space: CGColorSpace, output: TextBitmap) throws {
         let line = InkRect(target.rect.integral)
-        guard let plan = InkSampling.companion.plan(area: full, clip: full, bounds: line, lines: [line],
+        let field = useFullWidth ? InkRect(left: Int32(clip.minX), top: line.top,
+                                           right: Int32(clip.maxX), bottom: line.bottom) : line
+        guard let plan = InkSampling.companion.plan(area: InkRect(output.bounds), clip: InkRect(clip),
+                                                    bounds: field, lines: [line],
                                                     text: target.text, textSizePx: 0, captured: false),
               let crop = image.cropping(to: plan.frame.bounds) else { throw TextEditingError.unclearInk }
-        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
         let tile = try TextBitmap(width: crop.width, height: crop.height, space: space)
         tile.context.draw(crop, in: tile.bounds)
         guard let sample = plan.measure(pixels: tile.argb(), colorHint: nil),
@@ -77,11 +113,16 @@ enum TextPatch {
         // Allow side bearings and descenders without extending into the next line.
         let margin = min(16, max(2, ceil(ink.height / 4)))
         let bearing = min(8, max(2, ceil(ink.height / 8)))
-        let box = ink.insetBy(dx: -bearing, dy: -margin).intersection(tile.bounds)
+        var box = ink.insetBy(dx: -bearing, dy: -margin).intersection(tile.bounds)
+        if useFullWidth {
+            box.origin.x = 0
+            box.size.width = tile.bounds.width
+        }
         let patch = InkRect(box)
         let font = try TextFont.match(target.text, ink: ink, sample: sample, patch: patch, space: space)
         let global = box.offsetBy(dx: plan.frame.bounds.minX, dy: plan.frame.bounds.minY)
-        let newLine = try font.fit(replacement, in: box.size, centerX: global.midX, imageWidth: area.width)
+        let newLine = try font.fit(replacement, in: box.size, centerX: global.midX, imageWidth: output.bounds.width,
+                                   centerInBox: useFullWidth && abs(ink.midX - box.midX) <= max(3, ink.height / 5))
         try Task.checkCancellation()
 
         let canvas = try TextBitmap(width: Int(patch.width), height: Int(patch.height), space: space)
@@ -114,14 +155,13 @@ enum TextPatch {
         try Task.checkCancellation()
         guard let result = canvas.context.makeImage() else { throw TextEditingError.imageUnavailable }
 
-        // Only the final output requires a full-size bitmap. Quartz draws from the bottom left.
-        let output = try TextBitmap(width: image.width, height: image.height, space: space)
-        output.context.setBlendMode(.copy)
-        output.context.draw(image, in: area)
-        let destination = CGRect(x: global.minX, y: area.height - global.maxY,
-                                 width: global.width, height: global.height)
-        output.context.draw(result, in: destination)
-        guard let edited = output.context.makeImage() else { throw TextEditingError.imageUnavailable }
-        return edited
+        // Convert the same exclusive pixel edges to Quartz's bottom-left coordinates.
+        func destination(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minX, y: output.bounds.height - rect.maxY, width: rect.width, height: rect.height)
+        }
+        output.context.saveGState()
+        output.context.clip(to: destination(clip))
+        output.context.draw(result, in: destination(global))
+        output.context.restoreGState()
     }
 }

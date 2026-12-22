@@ -24,6 +24,23 @@ final class EditorOverlay: UIView {
         }
     }
 
+    private var textBox: CGRect? {
+        selection?.applying(CGAffineTransform(scaleX: scale, y: scale))
+            .offsetBy(dx: imageRect.minX, dy: imageRect.minY)
+    }
+
+    func textGrip(at point: CGPoint) -> TextArea.Grip? {
+        guard let area = textBox, area.insetBy(dx: -22, dy: -22).contains(point) else { return nil }
+        let right = point.x > area.midX
+        let bottom = point.y > area.midY
+        let dx = abs(point.x - (right ? area.maxX : area.minX))
+        let dy = abs(point.y - (bottom ? area.maxY : area.minY))
+        if dx <= 22, dy <= 22, !area.contains(point) || dx < area.width / 3 && dy < area.height / 3 {
+            return .corner(right: right, bottom: bottom)
+        }
+        return .move
+    }
+
     func grip(at point: CGPoint) -> EditorGrip? {
         guard let frame = document, frame.tool != .text else { return nil }
         for grip in [EditorGrip.top, .bottom, .move] {
@@ -63,15 +80,27 @@ final class EditorOverlay: UIView {
         }
 
         if frame.tool == .text {
-            if let selection {
-                let area = selection.applying(CGAffineTransform(scaleX: scale, y: scale))
-                    .offsetBy(dx: imageRect.minX, dy: imageRect.minY)
-                let path = UIBezierPath(roundedRect: area.insetBy(dx: -3, dy: -3), cornerRadius: 4)
-                UIColor.systemTeal.withAlphaComponent(0.2).setFill()
-                path.fill()
-                UIColor.systemTeal.setStroke()
-                path.lineWidth = 2
-                path.stroke()
+            if let area = textBox {
+                context.saveGState()
+                context.addRect(bounds)
+                context.addRect(area)
+                context.setFillColor(UIColor.black.withAlphaComponent(0.38).cgColor)
+                context.fillPath(using: .evenOdd)
+                context.setStrokeColor(UIColor.white.cgColor)
+                context.stroke(area, width: 4)
+                context.setStrokeColor(tintColor.cgColor)
+                context.stroke(area, width: 2)
+                for x in [area.minX, area.maxX] {
+                    for y in [area.minY, area.maxY] {
+                        let dot = CGRect(x: x - 7, y: y - 7, width: 14, height: 14)
+                        context.setFillColor(tintColor.cgColor)
+                        context.fillEllipse(in: dot)
+                        context.setStrokeColor(UIColor.white.cgColor)
+                        context.setLineWidth(2)
+                        context.strokeEllipse(in: dot)
+                    }
+                }
+                context.restoreGState()
             }
             return
         }

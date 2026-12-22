@@ -98,6 +98,104 @@ final class TextTests: XCTestCase {
         XCTAssertTrue(image === same)
     }
 
+    func testMergedObservationSeparatesDistantCaptionsButKeepsWordsTogether() throws {
+        let words = [
+            TextTarget(text: "Voice", rect: CGRect(x: 20, y: 30, width: 72, height: 30)),
+            TextTarget(text: "Memos", rect: CGRect(x: 100, y: 30, width: 99, height: 30)),
+            TextTarget(text: "Camera", rect: CGRect(x: 285, y: 30, width: 94, height: 30))
+        ]
+        let merged = TextTarget(text: "Voice Memos Camera", rect: words[0].rect.union(words[2].rect))
+        let parts = TextEditing.splitCaptions(words, in: merged)
+        XCTAssertEqual(parts.map(\.text), ["Voice Memos", "Camera"])
+        XCTAssertEqual(TextEditing.closestLine(in: parts, to: CGPoint(x: 340, y: 45)), words[2])
+    }
+
+    func testConfirmedCaptionRereadsOnlyApprovedPixelsAndProtectsNeighbors() async throws {
+        let context = try bitmap(640, 200)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 200))
+        let font = try XCTUnwrap(CTFontCreateUIFontForLanguage(.system, 34, nil))
+        let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font]
+        for (name, x) in [("Summit", 105), ("Camera", 240), ("Calendar", 380)] {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: name, attributes: attributes))
+            context.textPosition = CGPoint(x: x, y: 100)
+            CTLineDraw(line, context)
+        }
+        let image = try XCTUnwrap(context.makeImage())
+        let bounds = CGRect(x: 232, y: 62, width: 138, height: 48)
+        let region = try await TextEditing.confirm(image, bounds: bounds)
+        XCTAssertEqual(region.text, "Camera")
+        XCTAssertTrue(region.lines.allSatisfy { bounds.contains($0.rect) })
+        for draft in ["Photos", ""] {
+            let edited = try await TextEditing.replace(image, region: region, with: draft)
+            try assertUnchangedOutside(bounds, original: image, edited: edited)
+            if draft.isEmpty {
+                XCTAssertTrue(try pixels(edited, in: bounds).allSatisfy { ($0 & 255) > 250 })
+            } else {
+                let result = try await TextEditing.confirm(edited, bounds: bounds)
+                XCTAssertEqual(result.text, draft)
+            }
+        }
+        let merged = TextTarget(text: "Camera Calendar", rect: CGRect(x: 240, y: 70, width: 280, height: 32))
+        do {
+            let stale = TextRegion(bounds: bounds, lines: [merged])
+            _ = try await TextEditing.replace(image, region: stale, with: "")
+            XCTFail("An OCR result extending past the approved edge must be rejected")
+        } catch TextEditingError.outsideImage {}
+    }
+
+    func testTightBoundaryDoesNotEraseInkTouchingTheOutsideEdge() async throws {
+        let (image, target) = try fixture()
+        let bounds = target.rect.insetBy(dx: -1, dy: -1)
+        let context = try bitmap(image.width, image.height)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        context.setFillColor(red: 0.15, green: 0.3, blue: 0.75, alpha: 1)
+        // Same color as the glyphs, inside the sampling margin of an unconstrained edit.
+        let outside = CGRect(x: bounds.maxX, y: CGFloat(image.height) - bounds.maxY,
+                             width: 2, height: bounds.height)
+        context.fill(outside)
+        let original = try XCTUnwrap(context.makeImage())
+        let region = TextRegion(bounds: bounds, lines: [target])
+        let edited = try await TextEditing.replace(original, region: region, with: "")
+        try assertUnchangedOutside(bounds, original: original, edited: edited)
+    }
+
+    func testConfirmedLinesAreEditedInReadingOrderWithAnUpperLimit() async throws {
+        let image = try fixture().image
+        let bounds = CGRect(x: 36, y: 58, width: 360, height: 138)
+        let region = try await TextEditing.confirm(image, bounds: bounds)
+        XCTAssertEqual(region.text, "Morning Coffee\nOther line")
+        let edited = try await TextEditing.replace(image, region: region, with: "Morning Coffee\nNext line")
+        let result = try await TextEditing.confirm(edited, bounds: bounds)
+        XCTAssertEqual(result.text, "Morning Coffee\nNext line")
+        let first = CGRect(x: 0, y: 0, width: 640, height: 130)
+        XCTAssertEqual(try pixels(image, in: first), try pixels(edited, in: first))
+        try assertUnchangedOutside(bounds, original: image, edited: edited)
+        let shorter = try await TextEditing.replace(image, region: region, with: "Evening Tea")
+        let remaining = try await TextEditing.confirm(shorter, bounds: bounds)
+        XCTAssertEqual(remaining.text, "Evening Tea")
+        do {
+            _ = try await TextEditing.replace(image, region: region, with: "One\nTwo\nThree")
+            XCTFail("A third line must not be drawn")
+        } catch TextEditingError.doesNotFit {}
+    }
+
+    private func assertUnchangedOutside(_ bounds: CGRect, original: CGImage, edited: CGImage) throws {
+        let full = CGRect(x: 0, y: 0, width: original.width, height: original.height)
+        let before = try pixels(original, in: full)
+        let after = try pixels(edited, in: full)
+        var changed = 0
+        for index in before.indices where before[index] != after[index] {
+            let point = CGPoint(x: index % original.width, y: index / original.width)
+            guard bounds.contains(point) else {
+                XCTFail("Unexpected change at \(point)")
+                return
+            }
+            changed += 1
+        }
+        XCTAssertGreaterThan(changed, 100)
+    }
+
     private func bitmap(_ width: Int, _ height: Int) throws -> CGContext {
         try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                 bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),

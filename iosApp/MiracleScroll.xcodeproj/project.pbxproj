@@ -44,6 +44,7 @@
 		E9906FCF936C423F46B5729A /* EditorControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC6FD2F347332DC8B670278 /* EditorControls.swift */; };
 		EAAC73064B059BAFB430D03D /* ExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77832C09280F8D55739E0CFD /* ExportTests.swift */; };
 		ED5E7DD816279B365811D3D3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97BEF0BB7DE0460F00A77DCF /* Assets.xcassets */; };
+		EDEC72B57FF4160818415DC5 /* TextArea.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74AD61CB13FC1D12A376745 /* TextArea.swift */; };
 		EEA12E84C8CFB29D0ACDC19D /* TextPatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74C5FE0144D5E4FD2E62F26 /* TextPatch.swift */; };
 		F0EBCAAD8A58E29C80209CE0 /* MiracleScroll.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2F181BAE8D0FEFCFC4E41B /* MiracleScroll.swift */; };
 /* End PBXBuildFile section */
@@ -112,6 +113,7 @@
 		D53E8C630A53CE9E9D6032D8 /* Library.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Library.swift; path = Sources/Library.swift; sourceTree = "<group>"; };
 		D619D753D4986E05F56578F0 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		D6CE097C2B525FA36C05EC4A /* MiracleScrollTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MiracleScrollTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		D74AD61CB13FC1D12A376745 /* TextArea.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TextArea.swift; path = Sources/Editor/TextArea.swift; sourceTree = "<group>"; };
 		D74C5FE0144D5E4FD2E62F26 /* TextPatch.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TextPatch.swift; path = Sources/Text/TextPatch.swift; sourceTree = "<group>"; };
 		DEC6FD2F347332DC8B670278 /* EditorControls.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = EditorControls.swift; path = Sources/Editor/EditorControls.swift; sourceTree = "<group>"; };
 		E837B3739E89C98FBDF12872 /* PremiumSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PremiumSheet.swift; path = "../premium/app-store/PremiumSheet.swift"; sourceTree = "<group>"; };
@@ -187,6 +189,7 @@
 				470184EEFE1E2D870B777A63 /* TextTests.swift */,
 				97BEF0BB7DE0460F00A77DCF /* Assets.xcassets */,
 				07301283003EE088F4EF88C7 /* MiracleScroll.storekit */,
+				D74AD61CB13FC1D12A376745 /* TextArea.swift */,
 			);
 			sourceTree = "<group>";
 		};
@@ -405,6 +408,7 @@
 				8C493EE13765EDEF7292B104 /* TextEditing.swift in Sources */,
 				3EAF6E19053A036BA361F16C /* TextFont.swift in Sources */,
 				EEA12E84C8CFB29D0ACDC19D /* TextPatch.swift in Sources */,
+				EDEC72B57FF4160818415DC5 /* TextArea.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -66,23 +66,26 @@ struct MediaPlane {
     func sample(time: Int64) throws -> RecordingSample {
         let columns = Int(ImportPlanner.shared.columns)
         let offsets = (0..<columns).map { ((2 * $0 + 1) * width / (2 * columns)) * stepX }
-        let values = KotlinByteArray(size: Int32(height * columns))
-        var index: Int32 = 0
-        for y in 0..<height {
-            if y % 64 == 0 { try Task.checkCancellation() }
-            let row = (origin + y * stepY).assumingMemoryBound(to: UInt8.self)
-            for offset in offsets {
-                let value: UInt8
-                if luma {
-                    value = row[offset]
-                } else {
-                    let blue = Int(row[offset]), green = Int(row[offset + 1]), red = Int(row[offset + 2])
-                    value = UInt8((77 * red + 150 * green + 29 * blue) >> 8)
+        var bytes = Data(count: height * columns)
+        try bytes.withUnsafeMutableBytes { (values: UnsafeMutableRawBufferPointer) in
+            var index = 0
+            for y in 0..<height {
+                if y % 64 == 0 { try Task.checkCancellation() }
+                let row = (origin + y * stepY).assumingMemoryBound(to: UInt8.self)
+                for offset in offsets {
+                    let value: UInt8
+                    if luma {
+                        value = row[offset]
+                    } else {
+                        let blue = Int(row[offset]), green = Int(row[offset + 1]), red = Int(row[offset + 2])
+                        value = UInt8((77 * red + 150 * green + 29 * blue) >> 8)
+                    }
+                    values[index] = value
+                    index += 1
                 }
-                values.set(index: index, value: Int8(bitPattern: value))
-                index += 1
             }
         }
+        let values = SampleBytes.shared.doCopy(data: bytes)
         return try RecordingSample(timeUs: time, width: Int32(width), height: Int32(height), luma: values)
     }
 

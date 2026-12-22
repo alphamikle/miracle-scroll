@@ -21,6 +21,27 @@ final class EditorTests: XCTestCase {
         XCTAssertFalse(session.canRedo)
     }
 
+    @MainActor
+    func testCancelDuringDetectionKeepsChangesAndHistory() throws {
+        let image = try fixture(rows: Array(0..<60))
+        let session = EditorSession(image: image)
+        session.nudge(2)
+        let operation = Task<Void, Never> {}
+        var closed = false
+        session.cancel(operation: operation) { closed = true }
+        XCTAssertTrue(operation.isCancelled)
+        XCTAssertFalse(closed)
+        XCTAssertEqual(session.frame.top, 2)
+        XCTAssertTrue(session.canUndo)
+        session.textArea = TextArea(limit: CGRect(x: 0, y: 2, width: 50, height: 58),
+                                    at: CGPoint(x: 13, y: 20), suggested: nil)
+        session.cancel(operation: nil) { closed = true }
+        XCTAssertFalse(closed)
+        XCTAssertNil(session.textArea)
+        session.cancel(operation: nil) { closed = true }
+        XCTAssertTrue(closed)
+    }
+
     func testNativeRowsPreserveOrderAcrossOverlappingAndClippedCuts() throws {
         let image = try fixture(rows: Array(0..<16))
         let cuts = [
@@ -170,6 +191,74 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(editor.frame.top, 600)
         XCTAssertEqual(editor.frame.selected, cut)
         XCTAssertEqual(editor.frame.plan.keptHeight, 400 - (cut.bottom - cut.top))
+    }
+
+    func testManualTextAreaStaysInsideOneKeptStripDuringMoveAndResize() throws {
+        let image = try fixture(rows: Array(repeating: 0, count: 800), width: 640)
+        let frame = EditorFrame(image: image, top: 120, bottom: 700,
+                                cuts: [Cutout(id: 0, top: 360, bottom: 420),
+                                       Cutout(id: 1, top: 410, bottom: 470)], tool: .text)
+        for y in [119, 360, 440, 700] {
+            XCTAssertNil(frame.textLimit(at: CGPoint(x: 120, y: y)))
+        }
+        let point = CGPoint(x: 2.5, y: 470.5)
+        let limit = try XCTUnwrap(frame.textLimit(at: point))
+        XCTAssertEqual(limit, CGRect(x: 0, y: 470, width: 640, height: 230))
+        var area = TextArea(limit: limit, at: point, suggested: nil)
+        XCTAssertTrue(area.rect.contains(point))
+        XCTAssertTrue(limit.contains(area.rect))
+        area.rect = area.adjusted(.move, translation: CGPoint(x: 29, y: 15), scale: 2)
+        XCTAssertEqual(area.rect.origin, CGPoint(x: 15, y: 478))
+        area.rect = area.adjusted(.move, translation: CGPoint(x: 4000, y: 4000), scale: 2)
+        XCTAssertEqual(area.rect.size, area.original.size)
+        XCTAssertEqual(area.rect.maxX, 640)
+        XCTAssertEqual(area.rect.maxY, 700)
+        area.rect = area.adjusted(.corner(right: false, bottom: false),
+                                  translation: CGPoint(x: -4000, y: -4000), scale: 2)
+        XCTAssertEqual(area.rect, limit)
+        let collapsed = area.adjusted(.corner(right: true, bottom: true),
+                                      translation: CGPoint(x: -4000, y: -4000), scale: 2)
+        XCTAssertEqual(collapsed.origin, limit.origin)
+        XCTAssertGreaterThan(collapsed.width, 0)
+        XCTAssertGreaterThan(collapsed.height, 0)
+    }
+
+    @MainActor
+    func testTextAreaCornersAndMoveUseZoomedImageCoordinates() throws {
+        let image = try fixture(rows: Array(repeating: 0, count: 400), width: 400)
+        let overlay = EditorOverlay(frame: CGRect(x: 0, y: 0, width: 360, height: 480))
+        overlay.document = EditorFrame(image: image, bottom: 400, tool: .text)
+        overlay.imageRect = CGRect(x: -100, y: -300, width: 800, height: 800)
+        overlay.selection = CGRect(x: 80, y: 210, width: 120, height: 36)
+        XCTAssertEqual(overlay.textGrip(at: CGPoint(x: 60, y: 120)), .corner(right: false, bottom: false))
+        XCTAssertEqual(overlay.textGrip(at: CGPoint(x: 302, y: 193)), .corner(right: true, bottom: true))
+        XCTAssertEqual(overlay.textGrip(at: CGPoint(x: 180, y: 156)), .move)
+        XCTAssertNil(overlay.textGrip(at: CGPoint(x: 180, y: 230)))
+        overlay.selection = nil
+        XCTAssertNil(overlay.textGrip(at: CGPoint(x: 180, y: 156)))
+    }
+
+    @MainActor
+    func testTextProposalAndCancellationPreserveRedo() throws {
+        let original = try fixture(rows: Array(repeating: 0, count: 300), width: 640)
+        let edited = try fixture(rows: Array(repeating: 1, count: 300), width: 640)
+        let session = EditorSession(image: original)
+        session.select(.text)
+        session.replaceImage(edited)
+        session.undo()
+        let point = CGPoint(x: 60, y: 50)
+        let limit = try XCTUnwrap(session.frame.textLimit(at: point))
+        let line = CGRect(x: 10, y: 40, width: 110, height: 30)
+        let area = TextArea(limit: limit, at: point, suggested: line)
+        XCTAssertTrue(area.rect.contains(line))
+        session.textArea = area
+        session.navigate(.textArea)
+        session.textArea?.rect = area.adjusted(.move, translation: CGPoint(x: 40, y: 20), scale: 1)
+        session.textArea = nil
+        XCTAssertFalse(session.canUndo)
+        XCTAssertTrue(session.canRedo)
+        session.redo()
+        XCTAssertTrue(session.frame.image === edited)
     }
 
     private func fixture(rows: [UInt8], width: Int = 4) throws -> CGImage {

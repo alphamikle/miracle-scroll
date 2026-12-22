@@ -17,7 +17,7 @@ struct EditorControls: View {
                     .foregroundStyle(.secondary)
                     .frame(minHeight: 44)
             } else if frame.tool == .text {
-                Text("Tap a line of text to edit it.")
+                Text("Tap text to select an area.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(minHeight: 44)
@@ -74,7 +74,7 @@ struct EditorControls: View {
                         .fixedSize()
                         .padding(.horizontal, 10)
                         .frame(minHeight: 34)
-                        .background(session.edge == grip ? Color.teal.opacity(0.18) : Color.clear, in: Capsule())
+                        .background(session.edge == grip ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
@@ -172,9 +172,10 @@ struct EditorControls: View {
                 Text(name).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
             }
         }
-        .foregroundStyle(active ? Color.teal : .primary)
+        .foregroundStyle(active ? Color.accentColor : .primary)
         .frame(maxWidth: .infinity, minHeight: 48)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(locked ? "\(name), Premium" : name)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
