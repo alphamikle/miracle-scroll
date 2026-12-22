@@ -6,7 +6,7 @@ An offline long screenshot editor for Android 11 and later. Capture a scrolling 
 
 ## Install
 
-All features are included from the first launch. The Community edition has no billing library, ads, sign-in or Internet permission. Watermarks are optional and off by default. Its package ID is `app.miraclescroll`. It can coexist with the Google Play edition. Their settings, permissions and galleries are independent.
+Releases from 1.0.4 onward require a 64-bit ARM device (arm64-v8a) with Android 11 or later. All features are included from the first launch. The Community edition has no billing library, ads, sign-in or Internet permission. Watermarks are optional and off by default. Its package ID is `app.miraclescroll`. It can coexist with the Google Play edition. Their settings, permissions and galleries are independent.
 
 Use the signed APK from Releases or [add our developer-run repository to F-Droid](https://fdroid.link/#https://miraclescroll.app/fdroid/repo?fingerprint=D9761092ECD68CD7163BDE21C2A6B661A6F81A1C5B5FE6EF99B398E09895874C). The developer repository is separate from the main F-Droid catalog.
 

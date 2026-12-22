@@ -1,0 +1,1 @@
+Smaller downloads for 64-bit ARM phones and tablets. All capture, editing and video tools are included and work offline. Requires Android 11 or later and arm64-v8a.

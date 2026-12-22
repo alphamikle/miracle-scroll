@@ -23,23 +23,7 @@
 # Keep line numbers for better crash reports
 -keepattributes SourceFile,LineNumberTable
 
-# Kotlin
--keep class kotlin.** { *; }
--keep class kotlin.Metadata { *; }
--dontwarn kotlin.**
--keepclassmembers class **$WhenMappings {
-    <fields>;
-}
--keepclassmembers class kotlin.Metadata {
-    public <methods>;
-}
-
-# Jetpack Compose
--keep class androidx.compose.** { *; }
--keep class androidx.compose.runtime.** { *; }
--keep class androidx.compose.ui.** { *; }
--dontwarn androidx.compose.**
-
+# Use the bundled Compose and Kotlin consumer rules so unused classes can be removed.
 # Coroutines
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
