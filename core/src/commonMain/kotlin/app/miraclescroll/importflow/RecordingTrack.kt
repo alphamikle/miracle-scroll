@@ -20,7 +20,10 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
   internal var continuation = false
     private set
 
-  internal fun continueFrom(previous: RecordingTrack) {
+  private var priorExtent = 0L
+
+  internal fun continueFrom(previous: RecordingTrack, priorExtent: Long = 0L) {
+    this.priorExtent = priorExtent
     continuation = true
     opening = previous.opening
   }
@@ -117,6 +120,7 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
     private var returning = false
     private var stationarySince = first.timeUs
     private var settledBottom: RecordingView? = null
+    private var beforeGap: RecordingView? = null
     private val bytesPerView = height * (RECORDING_COLUMNS + 20L)
 
     val stationary get() = high.position == low.position
@@ -139,13 +143,23 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
     }
 
     fun add(sample: RecordingSample, index: Int): Boolean {
-      val position = locate(sample) ?: return false
+      val connected = this === document && detached == null && !disconnected
+      val atEnd = latest.position == high.position && latest.position >= priorExtent && (moving || continuation)
+      val atStop = connected && latest.still && (atEnd || high.position - latest.position >= height / 8)
+      val position = locate(sample) ?: run {
+        if (!atStop || pendingLoad != null || sample.sharedPrefixEnd((beforeLoad ?: latest).sample) == 0)
+          return false
+        latest.position
+      }
       settledFrames = if (abs(position - latest.position) <= 1) settledFrames + 1 else 1
       // Scrolling may have stopped while a finger marker is still fading.
       // Rank by consecutive stable observations, not by a fixed wait time.
       val steady = if (position == latest.position && sample.stableBody(latest.sample)) latest.steady + 1 else 0
       val current = RecordingView(sample, position, settledFrames >= 3, steady, sourceIndex = index)
-      if (this === document && detached == null && !disconnected) observeRevision(current)
+      // Reconciliation can promote a stretched intermediate frame to the
+      // furthest position and evict the last rigid view from its spatial bin.
+      if (this === document && detached != null && latest === high) beforeGap = high
+      if (connected) observeRevision(current, atStop)
       if (position > high.position) returning = true
       // An elastic turn can sit at the same pixel for several decoded frames.
       // A sustained pause at the extreme, unlike a short plateau, is a deliberate visit.
@@ -173,21 +187,27 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
         previousAnchor = anchor
         anchor = current
       }
-      retain(current)
+      // Until both regions move together, a pinned sheet can masquerade as
+      // a replacement. Keep tracking it without evicting unobscured views
+      // of the already captured interior. Never skip a new extreme.
+      if (position !in (low.position + 1) until high.position || (beforeLoad == null && pendingLoad == null))
+        retain(current)
       return true
     }
 
-    private fun observeRevision(current: RecordingView) {
+    private fun observeRevision(current: RecordingView, atStop: Boolean) {
       if (current.position == latest.position) {
         if (pendingLoad != null) return
-        if (current.steady == 0 && latest.still && high.position - current.position >= height / 8) {
+        if (current.steady == 0 && atStop) {
           val before = beforeLoad ?: latest
-          beforeLoad = before.takeIf { current.sample.replacesSuffixOf(it.sample) }
+          beforeLoad = before.takeIf { current.sample.sharedPrefixEnd(it.sample) > 0 }
         }
         return
       }
       // Wait through loading animations and use the last stationary frame.
-      val update = pendingLoad ?: beforeLoad?.let { RecordingRevision(it, latest.sample) } ?: return
+      val update = pendingLoad ?: beforeLoad?.let {
+        RecordingRevision(it, latest.sample, atEnd = it.position == high.position && it.position >= priorExtent)
+      } ?: return
       beforeLoad = null
       pendingLoad = null
       val shift = current.position - update.before.position
@@ -197,7 +217,10 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       // is visible below the old screen, excluding bottom controls.
       if (update.bridge == null) {
         if (shift > height / 3) return
-        if (shift < height / 6 || !update.continues(current.sample, shift)) {
+        // With a tall replacement the old text can scroll behind the
+        // header before the usual one-sixth viewport displacement.
+        val travel = min(height / 6, (update.splice - height / 8) / 3)
+        if (shift < travel || !update.continues(current.sample, shift)) {
           pendingLoad = update
           return
         }
@@ -210,6 +233,13 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       update.bridge?.let { bridge ->
         val travel = bridge.sample.videoOffset(current.sample) ?: return
         if (abs(bridge.position + travel - current.position) > 1) return
+      }
+      // At the furthest captured row there is no earlier continuation to
+      // discard. Verify the full travel directly from the loaded frame.
+      if (update.atEnd) {
+        val travel = update.loaded.videoOffset(current.sample) ?: return
+        if (abs(travel - shift) <= 1) revision = update
+        return
       }
       // A new inline image travels too. Check the newly exposed rows against
       // the previous visit before discarding any of the captured document.
@@ -297,7 +327,8 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
           edgeSamples[edge] = current
         }
       }
-      while ((samples.size + edgeSamples.size + pauses.size + bridges.size + 6) * bytesPerView > budget) {
+      val extra = if (beforeGap == null) 0 else 1
+      while ((samples.size + edgeSamples.size + pauses.size + bridges.size + 6 + extra) * bytesPerView > budget) {
         when {
           pauses.isNotEmpty() -> pauses.remove(pauses.keys.first())
           bridges.isNotEmpty() -> bridges.remove(bridges.keys.first())
@@ -439,6 +470,14 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
           stop.position > low.position && (!continuation || stop.position > 0) &&
           (!intermediate || stop.position > latest.position) &&
           stop.sample.timeUs - high.sample.timeUs in 1L..1_000_000L &&
+          high.sample.stretchedAbove(stop.sample, distance, checkActive)
+      } ?: beforeGap?.takeIf { stop ->
+        // A second swipe can begin before even one stationary frame. Use
+        // the pre-fling edge only for a verified non-rigid peak on return.
+        val distance = high.position - stop.position
+        distance in 2..height / 10 && latest.position < stop.position &&
+          stop.position > low.position && (!continuation || stop.position > 0) &&
+          high.sample.timeUs - stop.sample.timeUs in 1L..1_000_000L &&
           high.sample.stretchedAbove(stop.sample, distance, checkActive)
       }
       val endpoint = rebound?.let { stop -> stops.lastOrNull { it.position == stop.position } ?: stop } ?: high

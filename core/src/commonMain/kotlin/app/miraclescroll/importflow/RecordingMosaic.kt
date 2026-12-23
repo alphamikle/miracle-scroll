@@ -69,13 +69,24 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
       val offset = y * stride
       var fixedWidth = 0
       var varyingWidth = 0
+      var firstEdge = -1
+      var outlined = false
       for (x in 0 until stride) {
         val i = offset + x
         val same = references.count { abs(it.value(i) - anchor.value(i)) < 12 }
         if (same * 5 >= references.size * 4) fixedWidth++
         if (same * 3 <= references.size * 2) varyingWidth++
+        // A badge over plain margins can have little surrounding motion.
+        // Its two side edges still persist while the page scrolls.
+        if (x !in 2 until stride - 1) continue
+        val edge = anchor.value(i) - anchor.value(i - 1)
+        if (abs(edge) < 40) continue
+        val support = references.count { (it.value(i) - it.value(i - 1)) * edge > 800 }
+        if (support * 4 < references.size * 3) continue
+        if (firstEdge < 0) firstEdge = x
+        else if (x - firstEdge in stride / 6..stride * 3 / 4) outlined = true
       }
-      if (fixedWidth >= stride / 6 && varyingWidth >= stride / 8 && ++rows >= viewport / 100) return true
+      if (fixedWidth >= stride / 6 && (varyingWidth >= stride / 8 || outlined) && ++rows >= viewport / 100) return true
     }
     return false
   }

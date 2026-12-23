@@ -3,7 +3,10 @@ package app.miraclescroll.importflow
 import kotlin.math.abs
 
 /** Two views of the same stop, on opposite sides of a possible feed update. */
-internal class RecordingRevision(val before: RecordingView, val loaded: RecordingSample) {
+internal class RecordingRevision(
+  val before: RecordingView, val loaded: RecordingSample, val atEnd: Boolean = false
+) {
+  val splice = loaded.sharedPrefixEnd(before.sample)
   var bridge: RecordingView? = null
 
   // The unchanged upper document and the newly drawn pixels must both travel
@@ -13,8 +16,8 @@ internal class RecordingRevision(val before: RecordingView, val loaded: Recordin
     val shift = loaded.videoOffset(next) ?: return false
     // A resized recording can round two references to neighboring rows.
     if (abs(shift - expected) > 1) return false
-    return follows(next, shift, h / 8 + shift, h / 2, changed = false) &&
-      follows(next, shift, h * 5 / 8, h * 9 / 10, changed = true)
+    return follows(next, shift, h / 8 + shift, splice, changed = false) &&
+      follows(next, shift, maxOf(splice, h * 5 / 8), h * 9 / 10, changed = true)
   }
 
   fun replacesContinuation(current: RecordingView, previous: RecordingView): Boolean {
@@ -51,6 +54,7 @@ internal class RecordingRevision(val before: RecordingView, val loaded: Recordin
   private fun follows(next: RecordingSample, shift: Int, start: Int, end: Int, changed: Boolean): Boolean {
     var moving = 0
     var matched = 0
+    var detail = 0
     var columns = 0L
     for (i in start * RECORDING_COLUMNS until end * RECORDING_COLUMNS) {
       val value = loaded.value(i)
@@ -59,17 +63,22 @@ internal class RecordingRevision(val before: RecordingView, val loaded: Recordin
       moving++
       if (abs(next.value(i - shift * RECORDING_COLUMNS) - value) <= 20) {
         matched++
+        if (!changed && abs(value - loaded.value(i - 2 * RECORDING_COLUMNS)) > 38) detail++
         columns = columns or (1L shl (i % RECORDING_COLUMNS))
       }
     }
+    // The newly exposed image can slide over a flat gap above it. Require
+    // strokes from the preserved body itself to move with the image.
+    if (!changed && detail < maxOf(8, (end - start) / 24)) return false
     return matched >= maxOf(16, (end - start) / 3) && columns.countOneBits() >= 12 &&
       matched * 4 >= moving * 3
   }
 }
 
-// Ignore fixed chrome. Require broad replacement in two separate lower bands,
-// with a detailed, stationary upper body extending through the splice row.
-internal fun RecordingSample.replacesSuffixOf(old: RecordingSample): Boolean {
+// First row outside the verified stationary body, or zero for no candidate.
+// A large replacement can overwhelm the whole-frame motion vote. This
+// local match is provisional until both regions move on the next swipe.
+internal fun RecordingSample.sharedPrefixEnd(old: RecordingSample): Int {
   fun changed(start: Int, end: Int): Boolean {
     val first = start * RECORDING_COLUMNS
     val last = end * RECORDING_COLUMNS
@@ -77,12 +86,22 @@ internal fun RecordingSample.replacesSuffixOf(old: RecordingSample): Boolean {
     for (i in first until last) if (abs(value(i) - old.value(i)) > 24) count++
     return count * 5 >= last - first
   }
-  if (!changed(height * 5 / 8, height * 3 / 4) || !changed(height * 3 / 4, height * 9 / 10)) return false
+  if (!changed(height * 5 / 8, height * 3 / 4) || !changed(height * 3 / 4, height * 9 / 10)) return 0
   var different = 0
   var detailed = 0
-  for (i in height / 8 * RECORDING_COLUMNS until height * 9 / 16 * RECORDING_COLUMNS) {
-    if (abs(value(i) - old.value(i)) > 20 && ++different > luma.size / 500) return false
-    if (abs(value(i) - value(i - 2 * RECORDING_COLUMNS)) > 38) detailed++
+  for (y in height / 8 until height * 3 / 4) {
+    var differences = 0
+    var edges = 0
+    for (i in y * RECORDING_COLUMNS until (y + 1) * RECORDING_COLUMNS) {
+      if (abs(value(i) - old.value(i)) > 20) differences++
+      if (abs(value(i) - value(i - 2 * RECORDING_COLUMNS)) > 38) edges++
+    }
+    if (differences >= RECORDING_COLUMNS / 8) {
+      return if (y >= height / 4 && detailed >= height / 12) y else 0
+    }
+    different += differences
+    if (different > luma.size / 500) return 0
+    detailed += edges
   }
-  return detailed >= height / 12 && old.videoOffset(this) == 0
+  return 0
 }

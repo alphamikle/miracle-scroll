@@ -183,6 +183,16 @@ class RecordingCardListTest {
     return sample(pixels)
   }
 
+  @Test fun immediateReverseAfterStretchKeepsTheLastRigidBottomAcrossWindows() {
+    // The only rigid bottom is the single frame just before the fling
+    // stretches the page. The next swipe leaves no stationary evidence.
+    verifyFastReturn(held = 0, elastic = true)
+  }
+
+  @Test fun immediateRigidReverseCannotDiscardTheLastDetailedCard() {
+    verifyFastReturn(held = 0, elastic = false)
+  }
+
   @Test fun shortRestAfterStretchSurvivesAReverseSwipeAcrossWindows() {
     for (held in listOf(4, 6)) verifyFastReturn(held, elastic = true)
   }
@@ -210,8 +220,8 @@ class RecordingCardListTest {
     val rest = if (elastic) end else end - 80
     if (elastic) {
       val rigid = page(doc, end)
-      // From the peak to the first rigid frame is 322 ms. The hold itself
-      // spans just 69 or 115 ms before the next swipe.
+      // The deformation decays for 322 ms after the peak. The next swipe
+      // can follow immediately or after a short hold of 69 or 115 ms.
       for (amount in listOf(22, 28, 32, 31, 28, 25, 20, 15, 13, 12, 10, 8, 6, 4, 2, 1)) {
         feed(stretched(rigid, amount))
       }

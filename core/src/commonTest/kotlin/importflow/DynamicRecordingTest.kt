@@ -15,7 +15,9 @@ class DynamicRecordingTest {
   // and a detailed temporary footer replace all content from cut onwards.
   private data class Frame(
     val top: Int, val cut: Int = Int.MAX_VALUE, val loading: Boolean = false,
-    val refreshedImage: IntRange = IntRange.EMPTY
+    val refreshedImage: IntRange = IntRange.EMPTY,
+    val placeholder: IntRange = IntRange.EMPTY,
+    val sheetTop: Int = Int.MAX_VALUE
   )
 
   private fun sample(index: Int, frame: Frame): RecordingSample {
@@ -26,6 +28,8 @@ class DynamicRecordingTest {
       when {
         y < header -> pixels.fill(17, start, start + columns)
         y >= height - navigation -> pixels.fill(88, start, start + columns)
+        y >= frame.sheetTop -> Random(-y).nextBytes(pixels, start, start + columns)
+        row in frame.placeholder -> pixels.fill(116, start, start + columns)
         row in frame.refreshedImage -> Random(-row).nextBytes(pixels, start, start + columns)
         row < frame.cut -> Random(row).nextBytes(pixels, start, start + columns)
         else -> {
@@ -45,6 +49,31 @@ class DynamicRecordingTest {
 
   @Test fun threeLoadsReplaceEvenAFooterAlreadyWrittenToTheJournal() {
     verifyLoads(listOf(20 * stride, 40 * stride, 60 * stride))
+  }
+
+  @Test fun fiveLoadsAtDifferentHeightsReplaceTheEntireOldTailAcrossWindows() {
+    // Reversing from 6000 to 4800 crosses the first 5760-row flush. The
+    // replacement starts above the midpoint on some visits and below on others.
+    val holds = (1..5).map { it * 20 * stride }
+    val cuts = listOf(624, 384, 528, 288, 456)
+    val frames = loadedFrames(holds, holds.last() + 10 * stride, cuts, placeholders = true)
+    verify(frames, requireFlushBeforeLoad = true)
+  }
+
+  @Test fun imageResolvedAtTheLoadStopReplacesThePlaceholderBeforeScrolling() {
+    val hold = 10 * stride
+    val frames = loadedFrames(listOf(hold), hold + 10 * stride, listOf(300), placeholders = true)
+    verify(frames)
+  }
+
+  @Test fun loadAtTheFurthestPositionKeepsTheNewContentWithoutAReverseSwipe() {
+    // The second stop lands exactly on a journal boundary, so the original
+    // viewport has already been written when the new page arrives.
+    for (hold in listOf(10 * stride, 24 * stride)) {
+      val frames = loadedFrames(holds = listOf(hold), finalTop = hold + 10 * stride,
+        cuts = listOf(384), placeholders = true, reverseBy = 0)
+      verify(frames, requireFlushBeforeLoad = hold == 24 * stride)
+    }
   }
 
   @Test fun sparseEarlierViewMustCoverTheContinuationAndBothNeighborRows() {
@@ -79,17 +108,30 @@ class DynamicRecordingTest {
     verify(loadedFrames(holds, holds.last() + 10 * stride), requireFlushBeforeLoad = holds.size > 1)
   }
 
-  private fun loadedFrames(holds: List<Int>, finalTop: Int): List<Frame> {
+  private fun loadedFrames(
+    holds: List<Int>, finalTop: Int, cuts: List<Int> = List(holds.size) { height * 5 / 8 },
+    placeholders: Boolean = false, reverseBy: Int = 5 * stride
+  ): List<Frame> {
     val frames = mutableListOf<Frame>()
     var next = 0
-    for (hold in holds) {
-      val peak = hold + 5 * stride
-      val cut = hold + height * 5 / 8
+    for ((index, hold) in holds.withIndex()) {
+      val peak = hold + reverseBy
+      val cut = hold + cuts[index]
       for (top in next..peak step stride) frames += Frame(top, cut)
       for (top in peak - stride downTo hold step stride) frames += Frame(top, cut)
       repeat(5) { frames += Frame(hold, cut) }
       repeat(4) { frames += Frame(hold, cut, loading = true) }
+      if (placeholders) {
+        // The new page arrives before its thumbnail. Both updates occur at
+        // the same position, while the upper document remains stationary.
+        repeat(4) { frames += Frame(hold, placeholder = cut + 16 until cut + 176) }
+      }
       repeat(6) { frames += Frame(hold) }
+      // At a high scroll rate the first full step can hide the entire
+      // unchanged prefix behind the header. Retain the initial motion.
+      if (placeholders) {
+        for (dy in 40 until stride step 40) frames += Frame(hold + dy)
+      }
       next = hold + stride
     }
     for (top in next..finalTop step stride) frames += Frame(top)
@@ -137,6 +179,37 @@ class DynamicRecordingTest {
       add(Frame(hold + stride, refreshedImage = image))
     }
     verify(frames, journaledBeforeRefresh = journaled)
+  }
+
+  @Test fun localizedImageUpdateNearTheMiddleKeepsTheEarlierBottom() {
+    for (hold in listOf(2400, 4800)) {
+      val peak = hold + 5 * stride
+      val image = hold + 300 until hold + 540
+      val frames = buildList {
+        for (top in 0..peak step stride) add(Frame(top))
+        for (top in peak - stride downTo hold step stride) add(Frame(top))
+        repeat(5) { add(Frame(hold)) }
+        repeat(5) { add(Frame(hold, refreshedImage = image)) }
+        for (dy in listOf(80, 160, 240, 320)) add(Frame(hold + dy, refreshedImage = image))
+      }
+      verify(frames, journaledBeforeRefresh = hold == 4800)
+    }
+  }
+
+  @Test fun fixedSheetOverMovingContentCannotReplaceTheDocumentTail() {
+    for (hold in listOf(2400, 4800)) {
+      val peak = hold + 5 * stride
+      val frames = buildList {
+        for (top in 0..peak step stride) add(Frame(top))
+        for (top in peak - stride downTo hold step stride) add(Frame(top))
+        repeat(5) { add(Frame(hold)) }
+        repeat(5) { add(Frame(hold, sheetTop = 416)) }
+        // The feed beneath the sheet keeps moving while it stays pinned.
+        for (dy in 40..320 step 40) add(Frame(hold + dy, sheetTop = 416))
+        repeat(6) { add(Frame(hold + 320)) }
+      }
+      verify(frames)
+    }
   }
 
   @Test fun reverseWithATemporaryOverlayKeepsTheEarlierRealBottom() {
@@ -196,7 +269,8 @@ class DynamicRecordingTest {
         if (sourceY !in 0 until height || source.top + sourceY != row ||
           (sourceY < header) != (row < header) ||
           (sourceY >= height - navigation) != (row >= rows - navigation) ||
-          (sourceY < height - navigation && row >= source.cut)) clean[y] = false
+          (sourceY in header until height - navigation &&
+            (row >= source.cut || row in source.placeholder || sourceY >= source.sheetTop))) clean[y] = false
       }
       val patches = plan.pages.flatMap { page -> page.patches.map { page to it } }
       for ((page, patch) in patches.sortedBy { it.second.x }) {

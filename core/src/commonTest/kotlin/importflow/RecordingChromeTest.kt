@@ -19,6 +19,14 @@ class RecordingChromeTest {
   private val mediaX = 10..53
 
   @Test fun stickyDateBelowOpaqueHeaderDoesNotRepeatTouchMarksOrScrollThumb() {
+    checkStickyDate(plainMargins = false)
+  }
+
+  @Test fun centeredStickerOnWhiteMarginsCannotLeaveMovingScrollThumbs() {
+    checkStickyDate(plainMargins = true)
+  }
+
+  private fun checkStickyDate(plainMargins: Boolean) {
     val tops = approach + bottom
     val random = Random(204)
     val paper = ByteArray((bottom + height) * columns) { i ->
@@ -27,7 +35,17 @@ class RecordingChromeTest {
       if (x in 3..58 && y % 29 < 14 && random.nextBoolean()) random.nextInt(40, 110).toByte()
       else 238.toByte()
     }
-    fun badge(x: Int, y: Int) = x in 25..38 && y in header + 8..header + 36
+    // At each stop the sticker sits over a wide blank gap in the feed.
+    // Only six sampled columns of underlying content vary in these rows.
+    if (plainMargins) {
+      for (top in tops) for (y in header..header + 72) {
+        val start = (top + y) * columns
+        paper.fill(249.toByte(), start, start + columns)
+        for (x in 3..8) paper[start + x] = random.nextInt(30, 222).toByte()
+      }
+    }
+    val label = if (plainMargins) 20..43 else 25..38
+    fun badge(x: Int, y: Int) = x in label && y in header + 8..header + 36
     fun marker(index: Int, x: Int, y: Int): String? {
       if (index == 0 || index == tops.lastIndex) return null
       val dx = (x - 46 - index % 3) * width / columns
@@ -43,7 +61,11 @@ class RecordingChromeTest {
         val original = paper[top * columns + i].toInt() and 255
         when {
           y < header -> if (x in 4..20 && y in 32..47) 231 else 42
-          badge(x, y) -> if (x in 28..35 && y in 113..121) 218 else 81
+          badge(x, y) -> when {
+            x in 28..35 && y in 113..121 -> 218
+            plainMargins -> 51
+            else -> 81
+          }
           y >= footer -> 36
           marker(index, x, y) == "touch" -> (3 * original + 64) / 4
           marker(index, x, y) == "thumb" -> 124

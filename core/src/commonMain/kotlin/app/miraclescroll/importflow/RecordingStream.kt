@@ -17,6 +17,7 @@ class RecordingStream {
   private var span = 0
   private var anchor = 0L
   private var revisedBottom: Long? = null
+  private var revisionStart: Long? = null
 
   var width = 0
     private set
@@ -44,9 +45,10 @@ class RecordingStream {
       val revision = track.revision
       if (revision != null) {
         val window = flush(track, revision.before.sample, poll)
-        // The loaded view shares the verified upper half at this exact anchor.
+        // Only the verified prefix is shared across this change.
         // Earlier windows may already have written part of the obsolete footer.
         revisedBottom = anchor + viewport
+        revisionStart = anchor + revision.splice
         active = tracker().also {
           it.continueFrom(track)
           it.observe(revision.loaded)
@@ -60,7 +62,7 @@ class RecordingStream {
       } else {
         val window = flush(track, sample, poll)
         active = tracker().also {
-          it.continueFrom(track)
+          it.continueFrom(track, top + height - anchor - viewport)
           it.observe(sample)
         }
         window
@@ -113,9 +115,11 @@ class RecordingStream {
     val bottom = origin + rows
     val oldBottom = revisedBottom ?: (top + height)
     if (height != 0 && origin >= top && bottom <= oldBottom) return null
-    // At each newly extended end replace half the shared viewport. This
-    // removes interior fixed toolbars and never splices in a return journey.
-    val start = if (height == 0 || origin < top) 0 else (oldBottom - origin).toInt() - viewport / 2
+    // A revised suffix starts at the first changed row. Ordinary extensions
+    // replace half the shared viewport to remove interior fixed toolbars.
+    val seam = revisionStart ?: (oldBottom - viewport / 2)
+    val start = if (height == 0 || origin < top) 0 else (seam - origin).toInt()
+    if (bottom > oldBottom) revisionStart = null
     val end = if (height == 0 || bottom > oldBottom) rows else (top - origin).toInt() + viewport / 2
     if (start < 0 || end > rows || start >= end) throw ImportFailure()
     val previousEnd = top + height
