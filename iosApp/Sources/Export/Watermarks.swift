@@ -59,8 +59,11 @@ enum Watermarks {
     }
 
     static func render(_ image: CGImage, access: AccessPolicy, settingsURL: URL) throws -> CGImage {
-        let profile = access.canCustomizeWatermark ? try WatermarkProfile.load(from: settingsURL) : WatermarkProfile()
-        return try compose(image, profile: profile)
+        try compose(image, profile: profile(for: access, settingsURL: settingsURL))
+    }
+
+    static func profile(for access: AccessPolicy, settingsURL: URL = WatermarkProfile.location) throws -> WatermarkProfile {
+        access.canCustomizeWatermark ? try WatermarkProfile.load(from: settingsURL) : WatermarkProfile()
     }
 
     static func resizedLogo(_ data: Data) throws -> Data {
@@ -79,29 +82,47 @@ enum Watermarks {
         return output as Data
     }
 
+    struct Bands {
+        private let upper, lower: Band?
+        var above: Int { upper?.height ?? 0 }
+        var below: Int { lower?.height ?? 0 }
+
+        init(width: Int, profile: WatermarkProfile) {
+            let scale = CGFloat(width) / 1080
+            upper = profile.upper.map { Band($0, scale: scale) }
+            lower = profile.lower.map { Band($0, scale: scale) }
+        }
+
+        // start is a top-down output row. Core Graphics draws from the strip's bottom.
+        func draw(in context: CGContext, start: Int, imageHeight: Int, edge: (Int) throws -> CGColor) rethrows {
+            let end = start + context.height
+            if let upper, start < above {
+                upper.draw(in: context, y: end - above, background: try edge(0))
+            }
+            if let lower, end > above + imageHeight {
+                lower.draw(in: context, y: end - above - imageHeight - below, background: try edge(imageHeight - 1))
+            }
+        }
+    }
+
     static func compose(_ image: CGImage, profile: WatermarkProfile) throws -> CGImage {
         guard profile.upper != nil || profile.lower != nil else { return image }
-        let scale = CGFloat(image.width) / 1080
-        let upper = profile.upper.map { Band($0, scale: scale) }
-        let lower = profile.lower.map { Band($0, scale: scale) }
-        let below = lower?.height ?? 0
-        let height = image.height + below + (upper?.height ?? 0)
+        let bands = Bands(width: image.width, profile: profile)
+        let height = image.height + bands.below + bands.above
         let rgb = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
         guard let context = CGContext(
             data: nil, width: image.width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: rgb ?? CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { throw Failure.drawing }
 
-        // Core Graphics draws from the bottom. Never resample the screenshot to fit the bands.
         context.interpolationQuality = .none
-        context.draw(image, in: CGRect(x: 0, y: below, width: image.width, height: image.height))
-        upper?.draw(in: context, y: below + image.height, background: edge(image, row: 0))
-        lower?.draw(in: context, y: 0, background: edge(image, row: image.height - 1))
+        context.draw(image, in: CGRect(x: 0, y: bands.below, width: image.width, height: image.height))
+        bands.draw(in: context, start: 0, imageHeight: image.height) { edge(image, row: $0) }
         guard let result = context.makeImage() else { throw Failure.drawing }
         return result
     }
 
-    private static func edge(_ image: CGImage, row: Int) -> CGColor {
+    static func edge(_ image: CGImage, row: Int) -> CGColor {
         guard let strip = image.cropping(to: CGRect(x: 0, y: row, width: image.width, height: 1)),
               let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,

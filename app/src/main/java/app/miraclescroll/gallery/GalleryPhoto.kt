@@ -38,10 +38,9 @@ internal fun GalleryPhoto(
 }
 
 /**
- * Keep a small overview for immediate gestures, then resolve only the visible
- * pixels. All reads from the decoder are serialized, including its release.
+ * Resolve the visible pixels serially. Only prefetch the whole-image overview
+ * for ordinary screenshots. A streamed overview can take a full sequential pass.
  */
-@Suppress("DEPRECATION")
 private class PhotoView(context: Context, val item: GalleryItem) : View(context) {
   var onTap: () -> Unit = {}
   var page = 0
@@ -54,30 +53,33 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
         field = value
         fling.forceFinished(true)
         zoomAnimation?.cancel()
+        request()
         invalidate()
       }
     }
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val requests = Channel<Region>(Channel.CONFLATED)
-  private data class Region(val rect: Rect, val sample: Int)
+  private data class Region(val rect: Rect, val sample: Int, val whole: Boolean = false)
+  private class Superseded : Exception()
   private var preview: Bitmap? = null
   private var detail: Pair<Region, Bitmap>? = null
-  private var lastRequest: Region? = null
+  @Volatile private var lastRequest: Region? = null
   private var failed = false
   private var sourceWidth = 0
   private var sourceHeight = 0
   private var zoom = 1f
   private var dx = 0f
-  private var dy = 0f
+  private var dy = 0.0
+  private var flingOrigin = 0.0
   private val density = resources.displayMetrics.density
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
   private val dest = RectF()
   private val fling = OverScroller(context)
   private val factor get() = width * zoom / sourceWidth.coerceAtLeast(1)
   private val maxX get() = (width * zoom - width).coerceAtLeast(0f)
-  private val maxY get() = (sourceHeight * factor - height).coerceAtLeast(0f)
+  private val maxY get() = (sourceHeight * factor.toDouble() - height).coerceAtLeast(0.0)
   private val pad get() = max(0f, (height - sourceHeight * factor) / 2f)
-  private val thumb get() = (height * height.toFloat() / (height + maxY)).coerceAtLeast(38 * density)
+  private val thumb get() = (height * height.toDouble() / (height + maxY)).toFloat().coerceAtLeast(38 * density)
   private enum class Drag { Pending, Pan, Page, Thumb, Pinch }
   private var drag = Drag.Pending
   private var downX = 0f
@@ -128,7 +130,10 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
         return true
       }
       if (overview || drag != Drag.Pan) return false
-      fling.fling(dx.toInt(), dy.toInt(), -velocityX.toInt(), -velocityY.toInt(), 0, maxX.toInt(), 0, maxY.toInt())
+      // OverScroller works in Int pixels. Keep its Y relative even on billion-row documents.
+      flingOrigin = dy
+      fling.fling(dx.toInt(), 0, -velocityX.toInt(), -velocityY.toInt(), 0, maxX.toInt(),
+        (-dy).toInt(), (maxY - dy).toInt())
       postInvalidateOnAnimation()
       return true
     }
@@ -140,38 +145,41 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
     isFocusable = true
     scope.launch(Dispatchers.IO) {
       try {
-        val resolver = context.contentResolver
-        val decoder = requireNotNull(resolver.openInputStream(item.uri)?.use { BitmapRegionDecoder.newInstance(it, false) })
-        try {
-          val w = decoder.width
-          val h = decoder.height
-          var sample = 1
-          while (max(w, h) / sample > 4096 || w / sample > 720) sample *= 2
-          val overview = decoder.decodeRegion(Rect(0, 0, w, h), options(sample))
-          withContext(Dispatchers.Main) {
-            sourceWidth = w
-            sourceHeight = h
-            preview = overview
-            request()
-            report("ready")
-            invalidate()
-          }
-          for (area in requests) {
-            ensureActive()
-            val image = decoder.decodeRegion(area.rect, options(area.sample)) ?: continue
+        context.contentResolver.withPng(item.uri) { file, header ->
+          GalleryPng(file, header).use { image ->
+            val full = Rect(0, 0, header.width, header.height)
+            // Don't make the first viewport wait for a scan to the last row.
+            val initial = if (header.fitsBitmap) {
+              image.decode(full, sampleFor(full, 720, 4096)) { ensureActive() }
+            } else null
             withContext(Dispatchers.Main) {
-              detail = area to image
+              sourceWidth = header.width
+              sourceHeight = header.height
+              preview = initial
+              request()
+              report("ready")
               invalidate()
             }
+            for (area in requests) {
+              val bitmap = try {
+                image.decode(area.rect, area.sample) {
+                  ensureActive()
+                  if (area !== lastRequest) throw Superseded()
+                }
+              } catch (_: Superseded) { continue }
+              withContext(Dispatchers.Main) {
+                if (area.whole) preview = bitmap else detail = area to bitmap
+                invalidate()
+              }
+            }
           }
-        } finally { decoder.recycle() }
+        }
       } catch (cancelled: CancellationException) { throw cancelled }
       catch (_: Exception) { withContext(Dispatchers.Main) { showFailure() } }
       catch (_: OutOfMemoryError) { withContext(Dispatchers.Main) { showFailure() } }
     }
   }
 
-  private fun options(sample: Int) = BitmapFactory.Options().apply { inSampleSize = sample }
   private fun showFailure() {
     failed = true
     invalidate()
@@ -179,6 +187,15 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
 
   private fun request() {
     if (width == 0 || height == 0 || sourceWidth == 0) return
+    if (overview && preview == null) {
+      if (lastRequest?.whole != true) {
+        val full = Rect(0, 0, sourceWidth, sourceHeight)
+        val area = Region(full, sampleFor(full, 720, 4096), whole = true)
+        lastRequest = area
+        requests.trySend(area)
+      }
+      return
+    }
     val k = factor
     var sample = 1
     while (sample * k <= .5f) sample *= 2
@@ -187,10 +204,13 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
       min(sourceWidth, ceil((dx + width) / k).toInt()),
       min(sourceHeight, ceil((dy + height) / k).toInt())
     )
-    if (rect.isEmpty || lastRequest?.let { it.sample == sample && it.rect.contains(rect) } == true) return
-    rect.inset(-rect.width() / 10, -rect.height() / 4)
-    rect.intersect(0, 0, sourceWidth, sourceHeight)
-    val area = Region(rect, sample)
+    if (rect.isEmpty) return
+    val margin = rect.height() / 4
+    val padded = Rect(max(0, rect.left - rect.width() / 10), max(0, rect.top - margin),
+      min(sourceWidth, rect.right + rect.width() / 10), rect.bottom + min(sourceHeight - rect.bottom, margin))
+    sample = sampleFor(padded, minimum = sample)
+    if (lastRequest?.let { !it.whole && it.sample == sample && it.rect.contains(rect) } == true) return
+    val area = Region(padded, sample)
     lastRequest = area
     requests.trySend(area)
   }
@@ -202,9 +222,9 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
     pan((dx + x) * zoom / old - x, (dy + y - previousPad) * zoom / old - y + pad)
   }
 
-  private fun pan(x: Float, y: Float) {
+  private fun pan(x: Float, y: Double) {
     dx = x.coerceIn(0f, maxX)
-    dy = y.coerceIn(0f, maxY)
+    dy = y.coerceIn(0.0, maxY)
     request()
     invalidate()
   }
@@ -214,7 +234,7 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
       val h = minOf(height.toFloat(), sourceHeight.toFloat() * width / sourceWidth)
       val position = ((y - (height - h) / 2f) / h).coerceIn(0f, 1f)
       zoom = 1f
-      pan(0f, position * sourceHeight * factor - height / 2f)
+      pan(0f, position.toDouble() * sourceHeight * factor - height / 2f)
     }
     report("jump")
     onReturn()
@@ -228,7 +248,7 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
 
   override fun computeScroll() {
     if (fling.computeScrollOffset()) {
-      pan(fling.currX.toFloat(), fling.currY.toFloat())
+      pan(fling.currX.toFloat(), flingOrigin + fling.currY)
       if (fling.isFinished) report("settled") else postInvalidateOnAnimation()
     }
   }
@@ -298,7 +318,7 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
     canvas.clipRect(0, 0, width, height)
     if (overview && preview != null) {
       val fit = min(width.toFloat() / sourceWidth, height.toFloat() / sourceHeight)
-      val x = (width - sourceWidth * fit) / 2
+      val x = (width - max(1f, sourceWidth * fit)) / 2
       val y = (height - sourceHeight * fit) / 2
       dest.set(x, y, width - x, height - y)
       paint.alpha = 255
@@ -306,23 +326,24 @@ private class PhotoView(context: Context, val item: GalleryItem) : View(context)
       return
     }
     val k = factor
-    dest.set(-dx, pad - dy, width * zoom - dx, pad - dy + sourceHeight * k)
+    dest.set(-dx, (pad - dy).toFloat(), width * zoom - dx, (pad - dy + sourceHeight * k.toDouble()).toFloat())
     paint.alpha = 255
     preview?.let { canvas.drawBitmap(it, null, dest, paint) }
     detail?.let { (region, image) ->
       val r = region.rect
-      dest.set(r.left * k - dx, pad + r.top * k - dy, r.right * k - dx, pad + r.bottom * k - dy)
+      dest.set(r.left * k - dx, (pad + r.top * k.toDouble() - dy).toFloat(),
+        r.right * k - dx, (pad + r.bottom * k.toDouble() - dy).toFloat())
       canvas.drawBitmap(image, null, dest, paint)
     }
     if (maxY > 0f) {
-      val y = dy / maxY * (height - thumb)
+      val y = (dy / maxY * (height - thumb)).toFloat()
       val x = width - density * 7
       paint.color = 0x77000000
       canvas.drawRoundRect(x - 2.5f * density, y, x + 2.5f * density, y + thumb, 3 * density, 3 * density, paint)
       paint.color = 0xe6ffffff.toInt()
       canvas.drawRoundRect(x - 1.5f * density, y + density, x + 1.5f * density, y + thumb - density, 2 * density, 2 * density, paint)
     }
-    if (preview == null && detail == null) {
+    if (preview == null && (overview || detail == null || !dest.intersects(0f, 0f, width.toFloat(), height.toFloat()))) {
       paint.color = Color.WHITE
       paint.textSize = density * 15
       paint.textAlign = Paint.Align.CENTER

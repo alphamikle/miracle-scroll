@@ -47,7 +47,13 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     }
     val top = (margin - 1 downTo changes.first).firstOrNull(::fixedRow)
     val bottom = (viewport - margin..min(viewport - 3, changes.last)).firstOrNull(::fixedRow)
-    return (top?.let { it + pad + 2 } ?: changes.first)..(bottom?.let { it - pad } ?: changes.last)
+    val proposed = (top?.let { it + pad + 2 } ?: changes.first)..(bottom?.let { it - pad } ?: changes.last)
+    // A verified fast jump can have less overlap than the estimated glass
+    // margins. Keep the measured moving rows in that case. Tile voting still
+    // rejects occlusions, and an actual gap in the moving rows still fails.
+    val usable = proposed.last - proposed.first + 1
+    return if (views.indices.drop(1).any { views[it].position - views[it - 1].position > usable }) changes
+    else proposed
   }
 
   // Screen-fixed, uncommon details (e.g. a floating control) are a poor
@@ -116,7 +122,9 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
   }
 
   @Throws(ImportFailure::class)
-  fun plan(checkActive: () -> Unit): Map<Long, List<RecordingPatch>> {
+  fun plan(checkActive: () -> Unit): Map<Long, List<RecordingPatch>> = planRows(0, height, checkActive)
+
+  internal fun planRows(startY: Int, endY: Int, checkActive: () -> Unit): Map<Long, List<RecordingPatch>> {
     if (RecordingBands.detect(views) || (views.first().translucent && !hasInteriorControl())) {
       return RecordingBands.plan(views, body, step, checkActive, fades) ?: throw ImportFailure()
     }
@@ -128,8 +136,11 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     var first = 0
     var end = 0
     val total = views.last().position
-    var y = 0
-    while (y < height) {
+    // The previous window owns the other half of a shared viewport. Its
+    // fixed bars can be animated or translucent. Never veto a join over
+    // pixels that are not used in this output.
+    var y = startY
+    while (y < endY) {
       checkActive()
       while (end < views.size) {
         val pos = views[end].position
@@ -141,7 +152,7 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
       if (end == 0) throw ImportFailure()
       val last = views[end - 1].position
       val limit = if (last == total) height else last + body.last + 1
-      val h = min(step, limit - y)
+      val h = minOf(step, limit - y, endY - y)
       if (h <= 0) throw ImportFailure()
       while (first < views.size) {
         val pos = views[first].position
@@ -235,8 +246,50 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     }
     // No consistent observation of most of this line, e.g. an overlay
     // spanning the entire overlap. Do not substitute a different document.
-    if (uncertain > owners.size * 2 / 3 && !sameTexture(candidates, y, h)) throw ImportFailure()
+    if (uncertain > owners.size * 2 / 3 && !sameTexture(candidates, y, h)) {
+      if (n == 2 && revealsFooter(candidates[0], candidates[1], y, h)) owners.fill(1)
+      else throw ImportFailure()
+    }
     return owners
+  }
+
+  // A translucent footer can be counted as moving content. When only two
+  // views cover a disputed strip, require a clear transition from document
+  // motion above it to screen-fixed pixels below it. Use the unobscured view.
+  private fun revealsFooter(a: RecordingView, b: RecordingView, y: Int, h: Int): Boolean {
+    val row = y - a.position
+    val delta = b.position - a.position
+    if (row < viewport * 5 / 6 || delta < viewport / 32 ||
+        (b.position != views.last().position && row - delta + h > viewport * 7 / 8) ||
+        row - delta - viewport / 8 < body.first) return false
+    fun agrees(start: Int, end: Int, stationary: Boolean): Boolean {
+      if (end - start < viewport / 32) return false
+      var votes = 0
+      var contrary = 0
+      var columns = 0L
+      for (r in start until end step 2) {
+        for (x in 0 until RECORDING_COLUMNS) {
+          val i = r * RECORDING_COLUMNS + x
+          val value = a.sample.value(i)
+          val fixedError = abs(value - b.sample.value(i))
+          val movingError = abs(value - b.sample.value(i - delta * RECORDING_COLUMNS))
+          val error = if (stationary) fixedError else movingError
+          val other = if (stationary) movingError else fixedError
+          if (error <= 9 && other > 24) {
+            votes++
+            columns = columns or (1L shl x)
+          } else if (other <= 9 && error > 24) contrary++
+        }
+      }
+      return votes >= end - start && votes > 3 * contrary && columns.countOneBits() >= RECORDING_COLUMNS / 4
+    }
+    // Several strips can cross the same panel. Locate the transition in
+    // screen coordinates, including when the last view owns the final footer.
+    val first = maxOf(viewport * 5 / 6, body.first + delta + viewport / 8)
+    return (row downTo first step max(1, viewport / 100)).any { edge ->
+      agrees(edge - viewport / 8, edge - viewport / 40, false) &&
+        agrees(edge + h, min(viewport, edge + viewport / 16), true)
+    }
   }
 
   // High-rate recordings can have strong quantization noise. Only override

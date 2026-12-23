@@ -2,7 +2,7 @@ package app.miraclescroll.video
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.BitmapRegionDecoder
+import app.miraclescroll.gallery.GalleryPng
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -25,7 +25,8 @@ internal class SoftwareVideoRenderer(private val plan: ScrollPlan) : Closeable {
   private val options = BitmapFactory.Options().apply {
     inPreferredConfig = Bitmap.Config.ARGB_8888
     inSampleSize = 1
-    while (plan.image.width / inSampleSize >= width * 2) inSampleSize *= 2
+    while (plan.image.width / inSampleSize >= width * 2 ||
+      plan.visibleSourceHeight / inSampleSize > 3500) inSampleSize *= 2
   }
   private var tile: Bitmap? = null
   private var origin = 0
@@ -35,7 +36,7 @@ internal class SoftwareVideoRenderer(private val plan: ScrollPlan) : Closeable {
   private val blue = ByteArray(width / 2)
   private val red = ByteArray(width / 2)
 
-  fun draw(decoder: BitmapRegionDecoder, index: Int, image: Image, checkActive: () -> Unit) {
+  fun draw(decoder: GalleryPng, index: Int, image: Image, checkActive: () -> Unit) {
     val offset = plan.offset(index)
     val top = offset / scale
     val sample = options.inSampleSize
@@ -45,7 +46,7 @@ internal class SoftwareVideoRenderer(private val plan: ScrollPlan) : Closeable {
       origin = (floor(top / sample).toInt() - 1).coerceAtLeast(0) * sample
       end = minOf(plan.image.height, (ceil(bottom / sample).toInt() + 512) * sample)
       tile?.recycle()
-      tile = checkNotNull(decoder.decodeRegion(Rect(0, origin, plan.image.width, end), options))
+      tile = decoder.decode(Rect(0, origin, plan.image.width, end), sample, checkActive)
     }
     val y = plan.imageTop(index)
     target.set(0f, (origin * scale + y).toFloat(), width.toFloat(), (end * scale + y).toFloat())

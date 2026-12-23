@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.net.Uri
 import app.miraclescroll.gallery.GalleryActivity
 import app.miraclescroll.gallery.GalleryStore
+import app.miraclescroll.gallery.withPng
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -476,21 +477,24 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
         val item = GalleryStore(app).load().firstOrNull { !it.video && it.uri == uri }
           ?: return@readBitmap null
         file.parentFile?.mkdirs()
-        if (item.bytes <= 0 || file.parentFile!!.usableSpace <= item.bytes) return@readBitmap null
+        if (!item.supportsTools) return@readBitmap null
         try {
-          app.contentResolver.openInputStream(uri)?.use { input ->
+          app.contentResolver.withPng(uri) { input, header ->
+            if (!header.supportsTools || file.parentFile!!.usableSpace <= header.bytes) return@readBitmap null
             file.outputStream().use { output ->
               val buffer = ByteArray(65536)
-              while (true) {
+              var remaining = header.bytes
+              while (remaining > 0) {
                 job.ensureActive()
-                val count = input.read(buffer)
-                if (count < 0) break
+                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                check(count > 0)
+                remaining -= count
                 output.write(buffer, 0, count)
               }
             }
           }
           job.ensureActive()
-          LongScreenshotCropView.Image.decode(file)
+          LongScreenshotCropView.Image.openGallery(file) { job.ensureActive() }
         } finally {
           if (!job[kotlinx.coroutines.Job]!!.isActive) file.delete()
         }
@@ -577,9 +581,14 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
       val result = try {
         readBitmap("export crop") {
           checkActive()
-          crop.withBitmap(checkActive, edits) { bitmap ->
+          val saved = if (current.image.streamed) {
+            // Gallery inputs already contain their watermark.
+            check(!watermark && liveSource == null)
+            crop.exportRows(context, edits, checkActive)
+          } else crop.withBitmap(checkActive, edits) { bitmap ->
             FinalImageExporter.export(context, bitmap, watermark || liveSource != null, checkActive = checkActive)
-          }?.also { result ->
+          }
+          saved?.also { result ->
             if (result is FinalImageExporter.Result.Saved) {
               if (stillGranted()) document.saveMetadata(context, current.image, crop.rows, edits, result, stillGranted)
               liveSource?.remove()

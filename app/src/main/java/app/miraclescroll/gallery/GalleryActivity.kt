@@ -231,8 +231,10 @@ private fun GalleryScreen(
       onSelect = { consumed = true; selectionMode = true },
       onItem = { item, held ->
         consumed = true
-        if (pick != null) pick(item.uri)
-        else if (selectionMode || held) {
+        if (pick != null) {
+          if (item.supportsTools) pick(item.uri)
+          else Toast.makeText(context, R.string.video_image_error, Toast.LENGTH_SHORT).show()
+        } else if (selectionMode || held) {
           selectionMode = true
           selection = ArrayList(if (item.key in chosen) chosen - item.key else chosen + item.key)
         } else current = item.uri
@@ -351,7 +353,7 @@ private fun share(context: Context, items: List<GalleryItem>) {
   if (items.isEmpty()) return
   try {
     val image = items.singleOrNull()?.takeUnless { it.video }
-    if (image != null) VideoActions.share(context, image.uri)
+    if (image?.supportsTools == true) VideoActions.share(context, image.uri)
     else context.startActivity(Intent.createChooser(shareIntent(items), null))
   } catch (_: RuntimeException) {
     Toast.makeText(context, R.string.gallery_share_error, Toast.LENGTH_SHORT).show()

@@ -1,6 +1,9 @@
 package app.miraclescroll.editor
 
 import android.graphics.Bitmap
+import app.miraclescroll.gallery.GalleryPng
+import app.miraclescroll.gallery.PngHeader
+import java.io.FileInputStream
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Canvas
@@ -45,6 +48,8 @@ internal class CropTileLayer(
   private val paint = Paint(0)
   private val destination = RectF()
   private var decoder: BitmapRegionDecoder? = null
+  private var input: FileInputStream? = null
+  private var streamed: GalleryPng? = null
   private var grid: Grid? = null
   private var colorRow = -1
   private var edgeColor = 0
@@ -88,7 +93,11 @@ internal class CropTileLayer(
           }
         }
       } finally {
-        withContext(NonCancellable + Dispatchers.IO) { decoder?.recycle() }
+        withContext(NonCancellable + Dispatchers.IO) {
+          decoder?.recycle()
+          streamed?.close()
+          input?.close()
+        }
       }
     }
   }
@@ -123,6 +132,8 @@ internal class CropTileLayer(
         tiles += Tile(Rect(x, y, right, bottom), grid.sample)
       }
     }
+    // Visit strips in file order to avoid restarting PNG inflation on every tile.
+    if (image.streamed) return tiles.toSet()
     // Decode the join under inspection before tiles near the edges of the screen.
     return tiles.sortedBy {
       val dx = it.bounds.exactCenterX() - visible.exactCenterX()
@@ -154,7 +165,7 @@ internal class CropTileLayer(
     bitmaps.clear()
   }
 
-  private fun readEdgeColor(row: Int): Int {
+  private suspend fun readEdgeColor(row: Int): Int {
     if (image.previewSample == 1) return CaptureWatermark.edgeColor(image.preview, row)
     val strip = decode(Rect(0, row, image.width, row + 1), 1)
     return try {
@@ -165,7 +176,23 @@ internal class CropTileLayer(
   }
 
   @Suppress("DEPRECATION") // The two-argument factory supports API 30.
-  private fun decode(bounds: Rect, sample: Int): Bitmap {
+  private suspend fun decode(bounds: Rect, sample: Int): Bitmap {
+    if (image.streamed) {
+      val job = kotlinx.coroutines.currentCoroutineContext()
+      val reader = streamed ?: run {
+        val file = FileInputStream(image.path)
+        try {
+          GalleryPng(file, PngHeader.read(file)).also {
+            input = file
+            streamed = it
+          }
+        } catch (error: Throwable) {
+          file.close()
+          throw error
+        }
+      }
+      return reader.decode(bounds, sample) { job.ensureActive() }
+    }
     val reader = decoder ?: BitmapRegionDecoder.newInstance(image.path, false)?.also { decoder = it }
       ?: throw IOException("Could not open the crop source")
     val options = BitmapFactory.Options().apply {

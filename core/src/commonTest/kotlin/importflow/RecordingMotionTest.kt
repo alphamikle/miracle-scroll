@@ -121,4 +121,27 @@ class RecordingMotionTest {
     assertFailsWith<ImportFailure> { track(0, 155, 319, 2000, 2210, 2240).finish {} }
     assertFailsWith<ImportFailure> { track(42, 42, 42, 42).finish {} }
   }
+
+  @Test fun translucentFooterDoesNotBlockAClearViewOfTheSameRows() {
+    fun panel(position: Int, time: Long): RecordingView {
+      val pixels = frame(position, time).luma.copyOf()
+      for (y in 852 until 900) for (x in 0 until columns) {
+        val i = y * columns + x
+        // Small transparent gaps let the moving-row detector see through the panel.
+        if (x % 6 != 0) pixels[i] = (if (x % 3 == 1) 40 else 208).toByte()
+      }
+      return RecordingView(RecordingSample(time, 432, height, pixels), position)
+    }
+    val first = panel(0, 0)
+    val next = panel(155, 80_000)
+    val patches = RecordingMosaic(listOf(first, next)).plan {}
+    assertTrue(patches.getValue(80_000L).any { 870 in it.y until it.y + it.height })
+    assertTrue(patches.getValue(0L).none { 870 in it.y until it.y + it.height })
+  }
+
+  @Test fun aRigidReverseAndAnUnrelatedPageAreNotStretchEvidence() {
+    val peak = frame(640, 0)
+    assertFalse(peak.stretchedAbove(frame(613, 100_000), 27) {})
+    assertFalse(peak.stretchedAbove(frame(2220, 100_000), 27) {})
+  }
 }

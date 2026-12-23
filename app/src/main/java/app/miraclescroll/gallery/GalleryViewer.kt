@@ -66,7 +66,7 @@ internal fun GalleryViewer(
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (!item.video) {
-          IconButton(onClick = { context.startActivity(EditorActivity.fromGallery(context, item.uri)) }) {
+          IconButton(enabled = item.supportsTools, onClick = { context.startActivity(EditorActivity.fromGallery(context, item.uri)) }) {
             Icon(Icons.Outlined.Edit, stringResource(R.string.gallery_edit))
           }
         }
@@ -109,6 +109,7 @@ internal fun GalleryViewer(
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         if (!item.video) {
           FilledTonalButton(
+            enabled = item.supportsTools,
             onClick = { VideoActions.create(context, item.uri) },
             modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)

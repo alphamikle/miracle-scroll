@@ -16,6 +16,18 @@ data class RecordingView(
  * the original coordinate system. Never concatenate independently measured runs.
  */
 class RecordingTrack(private val budget: Long, private val checkActive: () -> Unit = {}) {
+  // A continuation must stay in the coordinate system of its shared first frame.
+  internal var continuation = false
+    private set
+
+  internal fun continueFrom(previous: RecordingTrack) {
+    continuation = true
+    opening = previous.opening
+  }
+
+  internal fun atBoundary(span: Int): Boolean =
+    !disconnected && detached == null && document?.atBoundary(span) == true
+
   internal var observedCount = 0
     private set
   private var document: Run? = null
@@ -40,7 +52,7 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
     }
     val candidate = detached
     if (candidate != null && candidate.add(sample, index)) {
-      if (!primary.moving && candidate.moving) {
+      if (!continuation && !primary.moving && candidate.moving) {
         // A recording can begin on a detailed launcher or in another app.
         // Keep its identity for verifying the return, never its pixels.
         if (primary.unresolvedPage) {
@@ -59,9 +71,11 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
   }
 
   @Throws(ImportFailure::class)
-  fun finish(checkActive: () -> Unit): List<RecordingView> {
+  fun finish(checkActive: () -> Unit): List<RecordingView> = finishWindow(checkActive, false)
+
+  internal fun finishWindow(checkActive: () -> Unit, intermediate: Boolean): List<RecordingView> {
     val run = document ?: throw ImportFailure()
-    if (!run.moving || disconnected) throw ImportFailure()
+    if ((!continuation && !run.moving) || disconnected) throw ImportFailure()
     val end = detached
     if (end?.unresolvedPage == true) {
       val last = end.stationarySample() ?: throw ImportFailure()
@@ -69,13 +83,15 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       // Only discard it when it is the screen that preceded the scroll.
       if (opening?.offset(last) != 0) throw ImportFailure()
     }
-    return run.views(checkActive, opening != null)
+    if (continuation && run.stationary) return emptyList()
+    return run.views(checkActive, !continuation && opening != null, intermediate)
   }
 
   private inner class Run(first: RecordingSample, index: Int) {
     private val height = first.height
     private val bin = max(4, height / 11)
     private var anchor = RecordingView(first, 0, sourceIndex = index)
+    private var previousAnchor: RecordingView? = null
     private var latest = anchor
     private var low = anchor
     private var high = anchor
@@ -88,7 +104,15 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
     private var highHold: RecordingView? = null
     private var settledFrames = 1
     private var returning = false
+    private var stationarySince = first.timeUs
+    private var settledBottom: RecordingView? = null
     private val bytesPerView = height * (RECORDING_COLUMNS + 20L)
+
+    val stationary get() = high.position == low.position
+
+    // A reconciled reverse pass can extend the document with the current
+    // frame in its interior. Flush immediately, keeping that frame as anchor.
+    fun atBoundary(span: Int) = high.position - low.position >= span
 
     val moving get() = high.position - low.position >= max(12, height / 12)
 
@@ -115,6 +139,17 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       // A sustained pause at the extreme, unlike a short plateau, is a deliberate visit.
       else if (position > latest.position + 2 ||
           (position == high.position && sample.timeUs - high.sample.timeUs >= 150_000L)) returning = false
+      // A later swipe back can end far from the elastic turn. Remember the
+      // first sustained stop after it, while the peak is still an unheld
+      // extreme. A subsequent visit beyond that stop invalidates it.
+      if (position != latest.position) stationarySince = sample.timeUs
+      if (position > (settledBottom?.position ?: Int.MAX_VALUE)) settledBottom = null
+      if (returning && settledBottom == null && current.still &&
+          high.position - position in 2..height / 6 &&
+          stationarySince - high.sample.timeUs in 1L..1_000_000L &&
+          sample.timeUs - stationarySince >= 150_000L) {
+        settledBottom = current
+      }
       // The last frame before a large jump may be the only one with enough
       // overlap. A bin centered slightly earlier must not displace that frame.
       if (abs(position - latest.position) >= height / 3) {
@@ -122,7 +157,10 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
         if (samples[key]?.sourceIndex != latest.sourceIndex) bridges[key] = latest
       }
       latest = current
-      if (abs(position - anchor.position) >= bin * 2) anchor = current
+      if (abs(position - anchor.position) >= bin * 2) {
+        previousAnchor = anchor
+        anchor = current
+      }
       retain(current)
       return true
     }
@@ -164,6 +202,7 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
         lowHold = null
       } else if (position == low.position) lowHold = current
       if (position > high.position) {
+        settledBottom = null
         high = current
         highHold = null
       } else if (position == high.position) highHold = current
@@ -204,6 +243,18 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       if (latest !== anchor) {
         val fromLatest = latest.sample.videoOffset(sample)
         if (fromLatest != null) return latest.position + fromLatest
+      }
+      // With sparse frame rates the first match at the bottom can already
+      // be stretched. Re-register the resting frame from the prior anchor,
+      // but only when the displaced peak exhibits the elastic row pattern.
+      val previous = previousAnchor
+      if (previous != null && anchor === high && previous.position < anchor.position &&
+          sample.timeUs - anchor.sample.timeUs in 1L..1_000_000L) {
+        val offset = previous.sample.videoOffset(sample)
+        if (offset != null) {
+          val position = previous.position + offset
+          if (anchor.sample.stretchedAbove(sample, anchor.position - position, checkActive)) return position
+        }
       }
       // On a reversal or a return from another app the last frame can be
       // contaminated. Try the nearest spatial reference away from it.
@@ -258,8 +309,9 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       return abs(reverse + distance) <= 1
     }
 
-    fun views(checkActive: () -> Unit, entered: Boolean): List<RecordingView> {
-      val base = stored().sortedBy { it.position }
+    fun views(checkActive: () -> Unit, entered: Boolean, intermediate: Boolean): List<RecordingView> {
+      val base = (if (intermediate) (stored() + latest).distinctBy { it.sample.timeUs } else stored())
+        .sortedBy { it.position }
       val layered = RecordingBands.detect(base)
       val stops = pauses.values.sortedBy { it.position }
       val translucent = !layered && RecordingBands.translucent(stops, checkActive)
@@ -267,16 +319,26 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       // A compressed flick may end on the very first frame after the bounce.
       // Without a hold, require both a rapid approach and a direct reverse
       // match against the peak. Never remove rows containing new detail.
-      val overshoot = high.position - latest.position
-      val rebound = returning && overshoot in 2..height / 6 &&
-        (settledFrames >= 2 || rapidReturn(base, overshoot)) &&
-        RecordingBands.emptyTail(base, high, latest)
-      val endpoint = if (rebound) stops.lastOrNull { it.position == latest.position } ?: latest else high
+      val candidate = if (intermediate) null else settledBottom ?: latest.takeIf {
+        val distance = high.position - it.position
+        returning && distance in 2..height / 6 && (settledFrames >= 2 || rapidReturn(base, distance))
+      }
+      // A held return can also resolve a non-rigid overscroll. Never render
+      // the warped peak. The settled frame must still pass the ordinary
+      // registration against the preceding document views below.
+      val rebound = candidate?.takeIf { stop ->
+        if (stop.position <= low.position || (continuation && stop.position < 0)) return@takeIf false
+        val distance = high.position - stop.position
+        val rigid = stop === latest || high.sample.videoOffset(stop.sample)?.let { abs(distance + it) <= 1 } == true
+        (rigid && RecordingBands.emptyTail(base, high, stop)) ||
+          (stop === settledBottom && high.sample.stretchedAbove(stop.sample, distance, checkActive))
+      }
+      val endpoint = rebound?.let { stop -> stops.lastOrNull { it.position == stop.position } ?: stop } ?: high
       // A sheet settling into place can move a few pixels before any swipe.
       val start = stops.firstOrNull()?.takeIf { entered && translucent &&
         it.position - low.position in 1..height / 100 && it.sample.timeUs > low.sample.timeUs }
       val ordered = (retained.filter { (start == null || it.position > start.position) &&
-        (!rebound || it.position < endpoint.position) } + listOfNotNull(start, endpoint.takeIf { rebound }))
+        (rebound == null || it.position < endpoint.position) } + listOfNotNull(start, endpoint.takeIf { rebound != null }))
         .sortedBy { it.position }
       // Independently validate each spatial seam, including visits out of
       // chronological order. Tracking continuity alone is not seam evidence.

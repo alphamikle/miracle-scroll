@@ -319,3 +319,104 @@ final class MediaTests: XCTestCase {
         return file
     }
 }
+
+// Only the small pixel fixtures need an unwatermarked CGImage. Production
+// recording imports feed the same raw rows directly to the streaming writer.
+private extension MediaEngine {
+    static func recording(_ file: URL, access: AccessPolicy, display: CGSize,
+                          progress: @escaping (Double) -> Void) async throws -> CGImage {
+        try await renderRecording(file, access: access, progress: progress) { raw, width, height in
+            guard width * height < 2_000_000 else { throw ImportIssue.tooLarge }
+            let bitmap = try MediaCanvas.bitmap(width: width, height: height)
+            let data = try Data(contentsOf: raw)
+            guard let base = bitmap.data, data.count == width * height * 4 else { throw ImportIssue.motion }
+            data.copyBytes(to: base.assumingMemoryBound(to: UInt8.self), count: data.count)
+            return try XCTUnwrap(bitmap.makeImage())
+        }
+    }
+}
+
+extension MediaTests {
+    func testStreamingVideoPreservesRowsAcrossTilesAndDeletesSidecars() async throws {
+        let positions = Array(stride(from: 0, through: 36_000, by: 240))
+        let file = try await movie(positions, rotated: true, fps: 8)
+        var updates = [Double]()
+        let pending = try await MediaEngine.stageRecording(file, access: AccessPolicy(premium: true), in: folder) {
+            updates.append($0)
+        }
+        defer { pending.discard() }
+        XCTAssertEqual(updates, updates.sorted())
+        XCTAssertEqual(updates.last, 1)
+        let rawHeight = 36_512
+        XCTAssertEqual(pending.width, 256)
+        XCTAssertGreaterThanOrEqual(pending.height, rawHeight)
+        XCTAssertTrue(pending.tiled)
+        let capture = try await pending.publish { true }
+        let doc = try XCTUnwrap(TileDocument(capture.url))
+        XCTAssertEqual(doc.height, pending.height)
+        XCTAssertLessThan(doc.visible(CGRect(x: 0, y: 11500, width: 256, height: 1660)).count, 6)
+        XCTAssertThrowsError(try LocalLibrary.load(capture.url))
+        let thumbnail = await LocalLibrary.thumbnail(capture.url)
+        XCTAssertNotNil(thumbnail)
+        let top = (doc.height - rawHeight) / 2
+        // Include both sides of tile boundaries and several journal boundaries.
+        for y in [top + 15, 1023, 1024, top + 3359, top + 3360, 18391, 32768, top + rawHeight - 8] {
+            let index = y / LocalLibrary.tileHeight
+            let image = try LocalLibrary.load(doc.folder.appendingPathComponent("\(index).png"))
+            let values = try pixels(image)
+            let row = y % LocalLibrary.tileHeight
+            let body = y - top
+            let offset = max(0, min(36_000, body - 256))
+            for x in [46, 109, 205] {
+                let expected = color(x, body - offset, offset)
+                let pixel = values[row * image.width + x]
+                for shift in [0, 8, 16] {
+                    XCTAssertEqual(Double((pixel >> shift) & 255), Double((expected >> shift) & 255),
+                                   accuracy: 26, "Wrong pixel at (\(x), \(y))")
+                }
+            }
+        }
+        try LocalLibrary.delete(capture)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: doc.folder.path))
+    }
+
+    func testStreamedRowsPreserveWatermarkSourceAndRejectTruncation() async throws {
+        let raw = folder.appendingPathComponent("pixels")
+        let width = 256, height = 1520
+        let bytes = [UInt32](repeating: 0xff8f3f0d, count: width * height).withUnsafeBytes { Data($0) }
+        try bytes.write(to: raw)
+        let pending = try LocalLibrary.stageRecording(raw, width: width, height: height, access: free, in: folder) { _ in }
+        let capture = try await pending.publish { true }
+        let image = try LocalLibrary.load(capture.url)
+        let source = try LocalLibrary.load(LocalLibrary.original(capture))
+        XCTAssertEqual(source.height, height)
+        XCTAssertGreaterThan(image.height, height)
+        let original = try pixels(source)
+        XCTAssertEqual(original[0], 0xff8f3f0d)
+        let saved = try pixels(image)
+        let start = (image.height - height) / 2 * width
+        XCTAssertEqual(saved[start], original.first)
+        XCTAssertEqual(saved[start + width * height - 1], original.last)
+        try LocalLibrary.delete(capture)
+        try bytes.dropLast().write(to: raw)
+        XCTAssertThrowsError(try LocalLibrary.stageRecording(raw, width: width, height: height, access: free, in: folder) { _ in })
+    }
+
+    func testCancellationWhileEncodingRemovesAllPartialFiles() async throws {
+        let file = folder.appendingPathComponent("input")
+        try Data().write(to: file)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 256 * 4 * 50_000)
+        try handle.close()
+        let task = Task {
+            try LocalLibrary.stageRecording(file, width: 256, height: 50_000, access: free, in: folder) { value in
+                if value > 0 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled PNG encoding returned a draft")
+        } catch is CancellationError {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["input"])
+    }
+}

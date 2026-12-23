@@ -338,6 +338,50 @@ class RecordingSample @Throws(ImportFailure::class) constructor(
     return Fit(dy, hits, correlation)
   }
 
+  // Android can stretch the list around its lower edge instead of translating
+  // it. Look for the same signed strokes in independently aligned horizontal
+  // bands. Their displacement must taper toward the bottom of the screen.
+  internal fun stretchedAbove(held: RecordingSample, distance: Int, check: () -> Unit): Boolean {
+    if (width != held.width || height != held.height || distance !in 2..height / 10) return false
+    val limit = min(height / 9, max(12, distance * 3))
+    val scores = IntArray(limit + 1)
+    val shifts = IntArray(8) { -1 }
+    for (band in shifts.indices) {
+      check()
+      val start = height * (band + 2) / 12
+      val end = height * (band + 3) / 12
+      scores.fill(0)
+      var edges = 0
+      for (row in start until end) {
+        val positive = up[row]
+        val negative = down[row]
+        if (positive == 0L && negative == 0L) continue
+        edges += (positive or negative).countOneBits()
+        for (dy in scores.indices) {
+          scores[dy] += ((positive and held.up[row + dy]) or (negative and held.down[row + dy])).countOneBits()
+        }
+      }
+      val best = scores.indices.maxByOrNull { scores[it] } ?: continue
+      if (scores[best] < max(12, edges / 3)) continue
+      if (scores.indices.any { abs(it - best) > 3 && scores[it] * 4 >= scores[best] * 3 }) continue
+      shifts[band] = best
+    }
+
+    val valid = shifts.indices.filter { shifts[it] >= 0 }
+    if (valid.size < 5 || valid.last() - valid.first() < 5) return false
+    val first = shifts[valid.first()]
+    val last = shifts[valid.last()]
+    val drop = first - last
+    if (drop < max(4, first / 3) || distance !in last - 2..first + 2) return false
+    // An ordinary scroll has constant displacement. A single moving control
+    // or a transition between unrelated panels cannot establish this slope.
+    val span = valid.last() - valid.first()
+    return valid.all { band ->
+      val expected = first - drop * (band - valid.first()).toDouble() / span
+      abs(shifts[band] - expected) <= max(2, drop / 5)
+    }
+  }
+
   private fun identical(next: RecordingSample): Boolean {
     var changed = 0
     var detail = 0

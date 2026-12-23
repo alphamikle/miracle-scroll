@@ -2,9 +2,6 @@ package app.miraclescroll.gallery
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.BitmapRegionDecoder
-import android.graphics.Rect
 import android.text.format.DateUtils
 import android.util.LruCache
 import android.util.Size
@@ -40,7 +37,7 @@ import androidx.compose.ui.unit.dp
 import app.miraclescroll.R
 import app.miraclescroll.ui.theme.riseIn
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 // Tabular numerals and a permanent slot keep the surrounding layout fixed
@@ -193,7 +190,7 @@ private fun GalleryTile(
   val accent = MaterialTheme.colorScheme.primary
   val scale by animateFloatAsState(if (selected) .94f else 1f, label = "Select file")
   val image by produceState<Bitmap?>(null, item) {
-    value = withContext(Dispatchers.IO) { cache.load(context.contentResolver, item) }
+    value = withContext(thumbnailReads) { cache.load(context.contentResolver, item) { ensureActive() } }
   }
   val ratio = item.height.toFloat() / item.width.coerceAtLeast(1)
   val h = if (item.video) ratio.coerceIn(.86f, 1.55f)
@@ -256,24 +253,13 @@ private fun GalleryTile(
 private class PreviewCache : LruCache<String, Bitmap>(16 * 1024 * 1024) {
   override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
 
-  @Suppress("DEPRECATION")
-  fun load(resolver: ContentResolver, item: GalleryItem): Bitmap? {
+  fun load(resolver: ContentResolver, item: GalleryItem, checkActive: () -> Unit): Bitmap? {
     val key = "${item.key}:${item.modified}"
     get(key)?.let { return it }
     return try {
       val image = if (item.video) {
         resolver.loadThumbnail(item.uri, Size(480, 800), null)
-      } else resolver.openInputStream(item.uri)?.use { stream ->
-        val decoder = BitmapRegionDecoder.newInstance(stream, false) ?: return@use null
-        try {
-          val region = Rect(0, 0, decoder.width, minOf(decoder.height, decoder.width * 5 / 2))
-          val options = BitmapFactory.Options().apply {
-            inSampleSize = 1
-            while (region.width() / inSampleSize > 640) inSampleSize *= 2
-          }
-          decoder.decodeRegion(region, options)
-        } finally { decoder.recycle() }
-      }
+      } else screenshotThumbnail(resolver, item.uri, 640, checkActive)
       image?.also { put(key, it) }
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (_: Exception) { null }

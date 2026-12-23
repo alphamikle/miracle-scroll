@@ -49,33 +49,14 @@ internal class RecordingBandRenderer(
         val view = if (y + gap.start < middle) gap.after else gap.before
         for (side in margins) side.repairRow(second, y * width, view, y + gap.start - view.position)
       }
-      // Limit color interpolation to the smooth paper between objects. A
-      // high-resolution stroke missed by the luma samples keeps its source.
-      val original = IntArray(width)
+      val blender = RecordingFadeBlender(width)
       for (y in 0 until length) {
         check()
-        val t = y.toFloat() / (length - 1)
-        val weight = t * t * (3 - 2 * t)
-        val mix = if (y + gap.start < middle) weight else 1 - weight
-        first.copyInto(original, 0, y * width, (y + 1) * width)
-        for (x in 0 until width) {
-          val i = y * width + x
-          if (smooth(original, x, x) && smooth(second, i, x)) {
-            first[i] = ColorUtils.blendARGB(first[i], second[i], mix)
-          }
-        }
+        blender.blend(first, y * width, second, y * width, y, length)
       }
       output.setPixels(first, 0, width, 0, gap.start, width, length)
     }
   }
-
-  private fun smooth(row: IntArray, i: Int, x: Int): Boolean =
-    close(row[i], row[i - min(3, x)], 18) && close(row[i], row[i + min(3, width - x - 1)], 18)
-
-  private fun close(a: Int, b: Int, tolerance: Int) =
-    abs((a shr 16 and 255) - (b shr 16 and 255)) <= tolerance &&
-      abs((a shr 8 and 255) - (b shr 8 and 255)) <= tolerance &&
-      abs((a and 255) - (b and 255)) <= tolerance
 
   // A scrollbar moves in screen space. Only substitute a narrow edge when
   // that same edge has an independently observed stable background across
@@ -191,3 +172,33 @@ internal class RecordingBandRenderer(
 
   private val RecordingFade.middle get() = (start + end) / 2
 }
+
+// Use the full gap's coordinates even when only part of it survives a window cut.
+// Always test both unmodified rows so interpolation cannot hide a nearby stroke.
+internal class RecordingFadeBlender(private val width: Int) {
+  private val original = IntArray(width)
+
+  fun blend(first: IntArray, at: Int, second: IntArray, other: Int, y: Int, length: Int) {
+    if (length < 2) return
+    val t = y.toFloat() / (length - 1)
+    val weight = t * t * (3 - 2 * t)
+    val mix = if (y < length / 2) weight else 1 - weight
+    first.copyInto(original, 0, at, at + width)
+    for (x in 0 until width) {
+      if (smooth(original, x, x) && smooth(second, other + x, x)) {
+        // Both video samples are opaque. Float truncation in blendARGB can
+        // otherwise yield alpha 254, which the RGB encoder treats as a hole.
+        val rgb = ColorUtils.blendARGB(original[x], second[other + x], mix) and 0x00ffffff
+        first[at + x] = rgb or (original[x] and -0x1000000)
+      }
+    }
+  }
+
+  private fun smooth(row: IntArray, i: Int, x: Int): Boolean =
+    close(row[i], row[i - min(3, x)], 18) && close(row[i], row[i + min(3, width - x - 1)], 18)
+}
+
+private fun close(a: Int, b: Int, tolerance: Int) =
+    abs((a shr 16 and 255) - (b shr 16 and 255)) <= tolerance &&
+      abs((a shr 8 and 255) - (b shr 8 and 255)) <= tolerance &&
+      abs((a and 255) - (b and 255)) <= tolerance

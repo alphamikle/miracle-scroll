@@ -23,6 +23,8 @@ internal data class GalleryItem(
   val duration: Long, val video: Boolean
 ) {
   val key get() = "$uri#$generation"
+  // A hint for actions only. The editor and exporter verify the actual file.
+  val supportsTools get() = !video && bytes > 0L
   val mime get() = if (video) "video/mp4" else "image/png"
 }
 

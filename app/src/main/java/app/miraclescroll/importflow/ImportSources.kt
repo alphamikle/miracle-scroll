@@ -109,7 +109,7 @@ internal suspend fun Context.inspectSource(uri: Uri, recording: Boolean, access:
     readAsset(uri, signal) { file ->
       if (recording) file.withRecording(signal) {
         val duration = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
-        require(duration in 1..Int.MAX_VALUE.toLong())
+        require(duration in 1..Long.MAX_VALUE / 1000L)
         signal.throwIfCanceled()
         access.recording(duration * 1000L)
         ImportSource(uri, duration, frame(0))

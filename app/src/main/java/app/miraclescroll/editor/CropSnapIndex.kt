@@ -22,6 +22,15 @@ internal class CropSnapIndex private constructor(private val rows: SnapRows?) {
         val pixels = IntArray(image.width * min(32, STRIP_PIXELS / image.width))
         if (image.previewSample == 1) {
           scan.consume(image.preview, pixels, check)
+        } else if (image.streamed) {
+          image.withRows { source, _ ->
+            val row = IntArray(image.width)
+            for (y in 0 until image.height) {
+              check()
+              source.read(y, 0, 1, row, check)
+              scan.consume(row, 1)
+            }
+          }
         } else {
           withRegionDecoder(image) { decoder ->
             val count = STRIP_PIXELS / image.width

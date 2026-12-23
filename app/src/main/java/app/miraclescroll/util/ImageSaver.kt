@@ -43,6 +43,14 @@ object ImageSaver {
 
   internal fun publishToGallery(
     context: Context, bitmap: Bitmap, beginCommit: () -> Unit = {}, checkActive: () -> Unit
+  ): SavedCapture? = publishPng(context, bitmap.width, bitmap.height, beginCommit, checkActive) {
+    galleryPngWriter(bitmap, it)
+  }
+
+  /** Both encoders close the output before claiming publication. */
+  internal fun publishPng(
+    context: Context, width: Int, height: Int, beginCommit: () -> Unit,
+    checkActive: () -> Unit, encode: (OutputStream) -> Boolean
   ): SavedCapture? {
     return try {
       checkActive()
@@ -59,13 +67,13 @@ object ImageSaver {
       var published = false
       try {
         checkActive()
-        val encoded = resolver.openOutputStream(uri)?.use { galleryPngWriter(bitmap, it) }
+        val encoded = resolver.openOutputStream(uri)?.use(encode)
         if (encoded != true) return null
 
         val completed = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
         // Editor and overlay exports can encode concurrently. Keep the recent card in publication order.
         synchronized(publicationLock) {
-          val capture = SavedCapture(uri, bitmap.width, bitmap.height, System.currentTimeMillis())
+          val capture = SavedCapture(uri, width, height, System.currentTimeMillis())
           published = commitPendingImage(checkActive, beginCommit) { includeDate ->
             if (includeDate) completed.put(MediaStore.MediaColumns.DATE_TAKEN, capture.savedAt)
             else completed.remove(MediaStore.MediaColumns.DATE_TAKEN)

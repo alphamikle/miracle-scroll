@@ -9,7 +9,6 @@ import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import kotlin.math.max
 
 /** Seek-free decoding. Input access units can be reordered, so only output PTS
  * are used to identify a frame. No persistent cache or temporary frames. */
@@ -82,6 +81,7 @@ internal class RecordingDecoder(
     var eos = false
     var firstUs = Long.MIN_VALUE
     var previous = Long.MIN_VALUE
+    var frameInterval = 0L
     var idleSince = System.nanoTime()
     var queued = 0L
     var decoded = 0L
@@ -121,6 +121,7 @@ internal class RecordingDecoder(
               frame(sample(time), ((time - firstUs).toFloat() / duration).coerceIn(0f, 1f))
             }
           }
+          if (previous != Long.MIN_VALUE && time > previous) frameInterval = time - previous
           previous = time
         }
       } finally {
@@ -129,7 +130,7 @@ internal class RecordingDecoder(
       if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
       idleSince = System.nanoTime()
     }
-    if (decoded < 2 || previous - firstUs < duration - max(duration / 10, 500_000L)) throw ImportFailure()
+    if (decoded < 2 || previous - firstUs < duration - frameInterval.coerceIn(500_000L, 2_000_000L)) throw ImportFailure()
   }
 
   private fun validateSize(w: Int, h: Int) {

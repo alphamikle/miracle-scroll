@@ -12,6 +12,18 @@ The shared Kotlin module is in `core/src/commonMain`. It contains overlap and se
 
 In the free editions a session accepts five captured frames on Android, up to five screenshots per import or one recording of up to 5,000,000 microseconds. Compare each oriented source image's height in pixels to floor(3 × the display's longer dimension / 2). The limit is inclusive. Capture and automatic scrolling exist only on Android. Lifetime access also unlocks editing text, removing sections, scrolling video export and custom watermarks. Technical memory and codec constraints still apply. Community includes all features offline.
 
+## Long recording imports
+
+Recording duration is an access rule. Unlocked imports have no application duration limit. A video still needs a continuous chain of identifiable overlapping frames. The per-frame decoder guard accepts up to 10,000,000 pixels with each dimension between 96 and 8192 pixels.
+
+The shared `RecordingStream` matches every decoded frame and journals displacements and selected patches one window at a time. A verified frame anchors consecutive windows. The replay pass consumes presentation timestamps in order, reusing a boundary frame when required. Signed origins support upward scrolling. A return journey only replaces pixels at an extended end of the document.
+
+Both platforms use 64-bit file offsets. Budget approximately four temporary bytes per output pixel, plus the source, journal, working strips and encoded output. The iPhone library also stores independently decodable 1024-row tiles for large results. Android uses a bounded PNG row cache and can restart inflation on backward seeks. The final artifact is one non-interlaced RGB PNG. Storage and the PNG dimension limit apply. Other apps may impose lower limits. Failed or cancelled imports must not publish partial files.
+
+Small Android imports can still use the existing bitmap renderer. The iPhone detail screen uses tiles above 32,768 rows or 48 Mi pixels. Android chooses the bounded bitmap path for screenshots within 32 million pixels, 32 MiB encoded, 16,384 columns and 131,072 rows. Larger app-generated RGB8 or RGBA8 PNGs use streaming for gallery editing and MP4 export. Keep the editor preview sampled, load only the visible tiles and OCR region, and write retained rows with text patches directly to the new PNG. Video export reuses a bounded row cache for overlapping viewports. Both tools validate the actual PNG header independently of MediaStore metadata.
+
+Regression suites include `RecordingStreamTest` in the shared module and Android instrumented tests, Android `RecordingFadeBlendTest`, and iPhone `MediaTests`. Exercise forward and reverse recordings, fixed toolbars, shared timestamps, a recovered jump, cancellation while writing, and viewing a result that exceeds the old bitmap limit.
+
 ## Android
 
 Use JDK 17 and Android SDK 36. Set ANDROID_HOME and use the Gradle wrapper. Products share Gradle task names and output locations. Save each APK before switching products.

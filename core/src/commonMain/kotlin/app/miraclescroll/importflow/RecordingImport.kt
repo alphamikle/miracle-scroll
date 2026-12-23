@@ -49,23 +49,29 @@ class RecordingImport {
     this.track = null
     val checkActive = importCancellationCheck(isCancelled)
     checkActive()
-    val views = track.finish(checkActive)
-    checkActive()
-    val mosaic = RecordingMosaic(views)
-    checkActive()
-    val patches = mosaic.plan(checkActive)
-    val pages = views.mapNotNull { view ->
-      checkActive()
-      val time = view.sample.timeUs
-      val pieces = patches[time] ?: return@mapNotNull null
-      ImportPage(view.sourceIndex, time, view.position, pieces.map {
-        ImportPatch(it.x, it.y - view.position, it.y, it.width, it.height)
-      })
-    }
-    val fades = mosaic.fades.map {
-      ImportFade(it.before.sourceIndex, it.after.sourceIndex, it.start, it.end)
-    }
-    checkActive()
-    return ImportPlan(mosaic.width, mosaic.height, pages, fades)
+    return recordingPlan(track.finish(checkActive), checkActive)
   }
+}
+
+internal fun recordingPlan(
+  views: List<RecordingView>, checkActive: () -> Unit, start: Int = 0,
+  end: Int = views.last().position + views.last().sample.height
+): ImportPlan {
+  checkActive()
+  val mosaic = RecordingMosaic(views)
+  checkActive()
+  val patches = mosaic.planRows(start, end, checkActive)
+  val pages = views.mapNotNull { view ->
+    checkActive()
+    val time = view.sample.timeUs
+    val pieces = patches[time] ?: return@mapNotNull null
+    ImportPage(view.sourceIndex, time, view.position, pieces.map {
+      ImportPatch(it.x, it.y - view.position, it.y, it.width, it.height)
+    })
+  }
+  val fades = mosaic.fades.map {
+    ImportFade(it.before.sourceIndex, it.after.sourceIndex, it.start, it.end)
+  }
+  checkActive()
+  return ImportPlan(mosaic.width, mosaic.height, pages, fades)
 }

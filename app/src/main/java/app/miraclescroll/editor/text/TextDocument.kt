@@ -3,6 +3,8 @@ package app.miraclescroll.editor.text
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import app.miraclescroll.gallery.GalleryPng
+import app.miraclescroll.gallery.PngHeader
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.net.Uri
@@ -403,6 +405,12 @@ private fun LongScreenshotCropView.Image.readArea(area: Rect, mutable: Boolean =
       result.copy(Bitmap.Config.ARGB_8888, mutable)
     } finally {
       if (result !== preview) result.recycle()
+    }
+  }
+  if (streamed) {
+    if (area.width().toLong() * area.height() > 4_194_304L) return null
+    return File(path).inputStream().use { file ->
+      GalleryPng(file, PngHeader.read(file), thumbnail = true).use { it.decode(area, 1) {} }
     }
   }
   return withRegionDecoder(this) { decoder ->

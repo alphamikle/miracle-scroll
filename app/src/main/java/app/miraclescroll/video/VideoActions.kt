@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -18,6 +17,7 @@ import app.miraclescroll.R
 import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.billing.PremiumManager
 import app.miraclescroll.gallery.GalleryStore
+import app.miraclescroll.gallery.withPng
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -107,11 +107,10 @@ internal object VideoActions {
     } else {
       require(GalleryStore(context).load().any { !it.video && it.uri == uri })
     }
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    checkNotNull(context.contentResolver.openFileDescriptor(uri, "r")).use {
-      BitmapFactory.decodeFileDescriptor(it.fileDescriptor, null, bounds)
+    context.contentResolver.withPng(uri) { _, header ->
+      // Sharing the original doesn't need the platform bitmap codec.
+      require(sharing || header.supportsTools)
     }
-    require(bounds.outMimeType == "image/png" && bounds.outWidth > 0 && bounds.outHeight > 0)
   }
 
   internal fun contentUri(context: Context, file: File): Uri =

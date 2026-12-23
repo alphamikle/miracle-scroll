@@ -42,30 +42,37 @@ internal object ImportEngine {
     if (sources.any { it.scheme != "content" } ||
       (if (recording) sources.size != 1 else sources.size < 2)) throw ImportFailure()
     access.checkAccess()
+    if (recording) {
+      return RecordingStitcher.save(context, sources.single(), access, beginCommit, progress = progress)
+    }
     val job = currentCoroutineContext()
+    val checkActive = {
+      job.ensureActive()
+      access.checkAccess()
+    }
     val report = { value: Float -> job.ensureActive(); progress(value * .93f) }
     var result: Bitmap? = null
     try {
       withContext(Dispatchers.Default) {
-        result = if (recording) RecordingStitcher.stitch(context, sources.single(), access, report)
-        else assemble(context, sources, order, manual, access, report)
+        result = assemble(context, sources, order, manual, access, report)
       }
-      job.ensureActive()
-      val image = checkNotNull(result)
-      if (context.filesDir.usableSpace < image.width.toLong() * image.height * 4 + 1_048_576) throw ImportFailure()
-      progress(.95f)
-      // The ViewModel invokes this from Dispatchers.IO. Publication is the commit
-      // point: deliver the resulting URI even if Cancel races the final update.
-      val output = FinalImageExporter.export(context, image, applyWatermark = true,
-        beginCommit = beginCommit,
-        checkActive = {
-          job.ensureActive()
-          access.checkAccess()
-        })
-      return (output as? FinalImageExporter.Result.Saved)?.capture?.uri ?: throw ImportFailure()
+      return saveBitmap(context, checkNotNull(result), beginCommit, checkActive, progress)
     } finally {
       result?.recycle()
     }
+  }
+
+  internal fun saveBitmap(
+    context: Context, image: Bitmap, beginCommit: () -> Unit, checkActive: () -> Unit, progress: (Float) -> Unit
+  ): Uri {
+    checkActive()
+    if (context.filesDir.usableSpace < image.width.toLong() * image.height * 4 + 1_048_576) throw ImportFailure()
+    progress(.95f)
+    // Keep publication on the caller's IO dispatcher. A dispatcher switch after
+    // beginCommit could discard a saved URI when cancellation races the update.
+    val output = FinalImageExporter.export(context, image, applyWatermark = true,
+      beginCommit = beginCommit, checkActive = checkActive)
+    return (output as? FinalImageExporter.Result.Saved)?.capture?.uri ?: throw ImportFailure()
   }
 
   internal suspend fun decode(context: Context, uri: Uri, access: ImportAccess): Bitmap {

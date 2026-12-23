@@ -94,23 +94,30 @@ final class MediaCanvas {
         defer { original.deallocate() }
         for y in band.start..<band.end {
             try Task.checkCancellation()
-            let row = (data + y * stride).assumingMemoryBound(to: UInt8.self)
-            let other = (alternate + (y - band.start) * stride).assumingMemoryBound(to: UInt8.self)
-            original.update(from: row, count: stride)
-            let t = Double(y - band.start) / Double(max(1, band.end - band.start - 1))
-            let smooth = t * t * (3 - 2 * t)
-            let weight = Int(((y < band.middle ? smooth : 1 - smooth) * 256).rounded())
-            for x in 0..<width {
-                // Keep thin strokes which fall between the sampled columns.
-                guard flat(original, x), flat(other, x) else { continue }
-                for i in (x * 4)..<(x * 4 + 4) {
-                    row[i] = UInt8((Int(original[i]) * (256 - weight) + Int(other[i]) * weight + 128) >> 8)
-                }
+            Self.blendRow(data + y * stride, other: alternate + (y - band.start) * stride,
+                          original: original, width: width, index: y - band.start, length: band.end - band.start)
+        }
+    }
+
+    static func blendRow(_ target: UnsafeMutableRawPointer, other source: UnsafeRawPointer,
+                         original scratch: UnsafeMutableRawPointer, width: Int, index: Int, length: Int) {
+        let row = target.assumingMemoryBound(to: UInt8.self)
+        let other = source.assumingMemoryBound(to: UInt8.self)
+        let original = scratch.assumingMemoryBound(to: UInt8.self)
+        original.update(from: row, count: width * 4)
+        let t = Double(index) / Double(max(1, length - 1))
+        let smooth = t * t * (3 - 2 * t)
+        let weight = Int(((index < length / 2 ? smooth : 1 - smooth) * 256).rounded())
+        for x in 0..<width {
+            // Keep thin strokes which fall between the sampled columns.
+            guard flat(original, x, width), flat(other, x, width) else { continue }
+            for i in (x * 4)..<(x * 4 + 4) {
+                row[i] = UInt8((Int(original[i]) * (256 - weight) + Int(other[i]) * weight + 128) >> 8)
             }
         }
     }
 
-    private func flat(_ row: UnsafePointer<UInt8>, _ x: Int) -> Bool {
+    private static func flat(_ row: UnsafePointer<UInt8>, _ x: Int, _ width: Int) -> Bool {
         let left = max(0, x - 3) * 4, right = min(width - 1, x + 3) * 4
         for c in 0..<3 {
             let center = Int(row[x * 4 + c])

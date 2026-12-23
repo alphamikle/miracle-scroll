@@ -147,4 +147,55 @@ class RecordingCardListTest {
     assertEquals(bottom, views.last().position, "the settled bottom owns the footer")
     assertEquals(header + cards * pitch + footer, RecordingMosaic(views).height)
   }
+
+  @Test fun aSecondSwipeBackDoesNotRestoreElasticPadding() {
+    val doc = document(31)
+    val offsets = stops.dropLast(1) + listOf(bottom + 56, bottom + 56, bottom + 25, bottom + 9) +
+      List(10) { bottom } + listOf(bottom - 130, bottom - 300, bottom - 412, bottom - 221) +
+      List(6) { bottom - 190 }
+    val frames = offsets.map { page(doc, it, floating = true) }
+    val stream = RecordingStream()
+    frames.forEach { stream.observe(it) { false } }
+    val plan = assertNotNull(stream.finish { false }).plan
+    assertEquals(height + bottom, plan.height)
+    val footer = plan.pages.single { page -> page.patches.any { it.destinationY + it.height == plan.height } }
+    assertEquals(bottom, offsets[footer.sourceIndex])
+  }
+
+  @Test fun laterSwipeCannotEraseDetailOrAnIntentionalVisitToTheBottom() {
+    val doc = document(31)
+    val back = List(8) { bottom - 80 } + listOf(bottom - 270, bottom - 430)
+    val scroll = (stops + back).map { page(doc, it) }
+    assertEquals(bottom, track(scroll).last().position, "the last card has real content")
+    val held = stops + List(9) { bottom + 56 } + List(8) { bottom } + back
+    assertEquals(bottom + 56, track(held.map { page(doc, it) }).last().position)
+  }
+
+  @Test fun stretchedEndFramesCannotExtendTheListPastItsRestingPosition() {
+    val doc = document(83)
+    val rest = page(doc, bottom)
+    // Simulate a fling into a pinned bottom edge. The same row moves by
+    // different amounts along the viewport, then the list returns to rest.
+    fun stretched(amount: Int): RecordingSample {
+      val pixels = IntArray(height * columns) { i ->
+        val y = i / columns
+        val source = if (y in header until height - footer)
+          y + (amount * (height - footer - y) + height / 2) / height else y
+        rest.value(source * columns + i % columns)
+      }
+      return sample(pixels)
+    }
+    val stream = RecordingStream()
+    for (top in stops) stream.observe(page(doc, top)) { false }
+    for (amount in listOf(22, 28, 32, 31, 28, 25, 20, 15, 13, 12, 10, 8, 6, 4, 2, 1)) {
+      stream.observe(stretched(amount)) { false }
+    }
+    val held = List(12) { page(doc, bottom) }
+    for (sample in held) stream.observe(sample) { false }
+    val plan = assertNotNull(stream.finish { false }).plan
+    assertEquals(bottom + height, plan.height)
+    val last = plan.pages.single { it.patches.any { p -> p.destinationY + p.height == plan.height } }
+    assertEquals(bottom, last.position)
+    assertTrue(last.timeUs in held.map { it.timeUs })
+  }
 }

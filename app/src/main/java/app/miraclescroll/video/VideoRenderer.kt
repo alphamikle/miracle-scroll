@@ -2,7 +2,7 @@ package app.miraclescroll.video
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.BitmapRegionDecoder
+import app.miraclescroll.gallery.GalleryPng
 import android.graphics.Rect
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -101,7 +101,7 @@ internal class VideoRenderer(private val plan: ScrollPlan) : Closeable {
     check(glGetError() == GL_NO_ERROR)
   }
 
-  fun draw(decoder: BitmapRegionDecoder, index: Int) {
+  fun draw(decoder: GalleryPng, index: Int, checkActive: () -> Unit) {
     val top = plan.sourceTop(index)
     val visible = plan.visibleSourceHeight
     val sample = options.inSampleSize
@@ -110,7 +110,7 @@ internal class VideoRenderer(private val plan: ScrollPlan) : Closeable {
     if (end < plan.image.height && top + visible + sample > end) {
       origin = maxOf(0, floor(top / sample).toInt() - 1) * sample
       end = minOf(plan.image.height, origin + maxRows)
-      val bitmap = checkNotNull(decoder.decodeRegion(Rect(0, origin, plan.image.width, end), options))
+      val bitmap = decoder.decode(Rect(0, origin, plan.image.width, end), sample, checkActive)
       try {
         GLUtils.texImage2D(GL_TEXTURE_2D, 0, bitmap, 0)
       } finally {

@@ -23,6 +23,10 @@ import app.miraclescroll.editor.CropCutoutOverlay.Area
 import app.miraclescroll.editor.text.TextEdit
 import app.miraclescroll.util.CaptureWatermark
 import app.miraclescroll.util.WatermarkStore
+import app.miraclescroll.gallery.GalleryPng
+import app.miraclescroll.gallery.PngHeader
+import app.miraclescroll.gallery.sampleFor
+import app.miraclescroll.util.FinalImageExporter
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -40,7 +44,8 @@ class LongScreenshotCropView @JvmOverloads constructor(
     val preview: Bitmap,
     val width: Int,
     val height: Int,
-    val previewSample: Int
+    val previewSample: Int,
+    val streamed: Boolean = false
   ) {
     @Volatile var snapIndex: CropSnapIndex? = null
       private set
@@ -52,6 +57,16 @@ class LongScreenshotCropView @JvmOverloads constructor(
     companion object {
       private const val MAX_PREVIEW_SIDE = 2048
       private const val MAX_PREVIEW_PIXELS = 2_000_000
+
+      fun openGallery(file: File, check: () -> Unit): Image? = file.inputStream().use { input ->
+        val header = PngHeader.read(input)
+        if (header.fitsBitmap) return decode(file)
+        require(header.supportsTools)
+        val area = Rect(0, 0, header.width, header.height)
+        val sample = sampleFor(area, MAX_PREVIEW_SIDE, MAX_PREVIEW_SIDE)
+        val preview = GalleryPng(input, header, thumbnail = true).use { it.decode(area, sample, check) }
+        Image(file.absolutePath, preview, header.width, header.height, sample, streamed = true)
+      }
 
       fun decode(file: File): Image? {
         val path = file.absolutePath
@@ -90,6 +105,12 @@ class LongScreenshotCropView @JvmOverloads constructor(
     private val cutoutAccess: AtomicBoolean? = null
   ) {
     val usesCutouts get() = cutoutAccess != null
+
+    fun exportRows(context: Context, edits: List<TextEdit>, checkActive: () -> Unit): FinalImageExporter.Result.Saved? =
+      exportGalleryRows(context, image, rows, edits) {
+        checkActive()
+        check(cutoutAccess?.get() != false)
+      }
 
     constructor(image: Image, top: Int, bottom: Int) : this(image, listOf(CropRows(top, bottom)))
 

@@ -35,10 +35,12 @@ struct Batch: Identifiable {
 private struct LibraryView: View {
     @EnvironmentObject var store: PremiumStore
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var captures: [Capture] = []
     @State private var path: [Capture] = []
     @State private var batch: Batch?
     @State private var inbox = InboxQueue()
+    @State private var compactTitle = false
     @State private var showSettings = false
     @State private var error: String?
     @State private var pendingDelete: Capture?
@@ -46,16 +48,22 @@ private struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if captures.isEmpty { introduction }
-                    VStack(spacing: 0) {
-                        choice("Join Screenshots", "Select overlapping images", "photo.stack", video: false)
-                        Divider().padding(.leading, 65)
-                        choice("Use a Recording", "Turn a scroll into one image", "record.circle", video: true)
+                LibraryHeader(animate: path.isEmpty && batch == nil && !showSettings) { video in
+                    batch = Batch(folder: nil, video: video)
+                }
+                .onGeometryChange(for: Bool.self) { geometry in
+                    geometry.frame(in: .named("libraryScroll")).minY < -72
+                } action: { compactTitle = $0 }
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Library").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        if !captures.isEmpty {
+                            Text(captures.count.formatted()).monospacedDigit()
+                                .foregroundStyle(.secondary).contentTransition(.numericText())
+                        }
                     }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
                     if !captures.isEmpty {
-                        Text("Library").font(.title2.bold()).padding(.top, 4)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 14)], spacing: 18) {
                             ForEach(captures) { item in
                                 NavigationLink(value: item) {
@@ -74,7 +82,7 @@ private struct LibraryView: View {
                                             .lineLimit(2).multilineTextAlignment(.leading)
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(MiraclePress())
                                 .accessibilityLabel("\(item.label), \(item.date.formatted())")
                                 .contextMenu {
                                     ShareLink(item: item.url)
@@ -83,15 +91,27 @@ private struct LibraryView: View {
                             }
                         }
                     } else {
-                        Label("Your creations stay on this iPhone.", systemImage: "lock")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
+                        EmptyLibrary()
                     }
-                }.padding(.horizontal, 20).padding(.vertical, 12)
+                    Label("Stored on this iPhone", systemImage: "lock")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 6)
+                }.padding(.horizontal, 20).padding(.vertical, 22)
             }
+            .coordinateSpace(name: "libraryScroll")
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Miracle Scroll")
+            .toolbarBackground(compactTitle ? .visible : .hidden, for: .navigationBar)
+            .toolbarColorScheme(compactTitle ? nil : .dark, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Miracle Scroll").font(.headline)
+                        .opacity(compactTitle ? 1 : 0)
+                        .accessibilityHidden(!compactTitle)
+                        .animation(.easeOut(duration: 0.16), value: compactTitle)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                 }
@@ -129,40 +149,11 @@ private struct LibraryView: View {
         }
     }
 
-    private var introduction: some View {
-        Color.indigo
-            .aspectRatio(1.65, contentMode: .fit)
-            .overlay { Image("Alpine").resizable().scaledToFill() }
-            .overlay(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("One long screenshot").font(.title2.weight(.bold)).minimumScaleFactor(0.8)
-                    Text("Start with screenshots or a video.").font(.subheadline)
-                }.foregroundStyle(.white).padding(18)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-            .accessibilityHidden(true)
-    }
-
-    private func choice(_ title: String, _ detail: String, _ icon: String, video: Bool) -> some View {
-        Button {
-            batch = Batch(folder: nil, video: video)
-        } label: {
-            HStack(spacing: 14) {
-                Image(systemName: icon).font(.title2.weight(.medium))
-                    .frame(width: 42, height: 46).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.headline).foregroundStyle(.primary)
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
-            }.contentShape(Rectangle()).padding(16)
-        }.buttonStyle(.plain)
-    }
-
     private func reload() {
-        do { captures = try LocalLibrary.entries() } catch { self.error = error.localizedDescription }
+        do {
+            let items = try LocalLibrary.entries()
+            withAnimation(reduced ? .easeOut(duration: 0.15) : .snappy(duration: 0.32)) { captures = items }
+        } catch { self.error = error.localizedDescription }
     }
 
     private func created(_ item: Capture) {

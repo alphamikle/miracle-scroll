@@ -1,12 +1,12 @@
 package app.miraclescroll.video
 
 import android.app.Application
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.miraclescroll.billing.PremiumManager
+import app.miraclescroll.gallery.withPng
 import app.miraclescroll.util.ImageSaver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -78,13 +78,21 @@ internal class ScrollVideoModel(private val app: Application) : AndroidViewModel
       require(VideoActions.isPrivateCapture(app, uri))
       VideoActions.checkSource(app, uri, sharing = true)
       job.ensureActive()
-      // The capture has already been composed. Do not run the watermark pipeline again.
-      val image = checkNotNull(app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) })
-      try {
-        val capture = checkNotNull(ImageSaver.publishToGallery(app, image) { job.ensureActive() })
-        VideoExport.Saved(capture.uri)
-      } finally {
-        image.recycle()
+      // The private PNG already includes any required watermark. Publish its exact bytes.
+      app.contentResolver.withPng(uri) { input, header ->
+        val capture = ImageSaver.publishPng(app, header.width, header.height, {}, { job.ensureActive() }) { output ->
+          val buffer = ByteArray(65536)
+          var copied = 0L
+          while (true) {
+            job.ensureActive()
+            val count = input.read(buffer)
+            if (count < 0) break
+            output.write(buffer, 0, count)
+            copied += count
+          }
+          copied == header.bytes
+        }
+        VideoExport.Saved(checkNotNull(capture).uri)
       }
     }
   }

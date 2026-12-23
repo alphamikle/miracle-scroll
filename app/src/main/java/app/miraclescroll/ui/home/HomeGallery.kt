@@ -3,9 +3,6 @@ package app.miraclescroll.ui.home
 import android.content.ContentResolver
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.BitmapRegionDecoder
-import android.graphics.Rect
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,6 +41,8 @@ import app.miraclescroll.gallery.GalleryModel
 import app.miraclescroll.gallery.GalleryStore
 import app.miraclescroll.gallery.clock
 import app.miraclescroll.gallery.freshMedia
+import app.miraclescroll.gallery.screenshotThumbnail
+import app.miraclescroll.gallery.thumbnailReads
 import app.miraclescroll.importflow.ImportActivity
 import app.miraclescroll.video.VideoActions
 import kotlinx.coroutines.CancellationException
@@ -51,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -132,7 +132,7 @@ private fun PreviewStrip(items: List<GalleryItem>, video: Boolean) {
 private fun PreviewTile(item: GalleryItem, showTime: Boolean, modifier: Modifier) {
   val context = LocalContext.current
   val thumbnail by produceState<Bitmap?>(null, item.uri, item.modified) {
-    value = withContext(Dispatchers.IO) { loadPreview(context.contentResolver, item) }
+    value = withContext(thumbnailReads) { loadPreview(context.contentResolver, item) { ensureActive() } }
   }
   val shape = RoundedCornerShape(15.dp)
   val type = stringResource(if (item.video) R.string.gallery_movie else R.string.gallery_image)
@@ -165,22 +165,9 @@ private fun PreviewTile(item: GalleryItem, showTime: Boolean, modifier: Modifier
 
 // Limit decoding to the first screen of a potentially very tall PNG. The system
 // thumbnail can fit the entire document into a strip only a few pixels wide.
-@Suppress("DEPRECATION")
-private fun loadPreview(resolver: ContentResolver, item: GalleryItem): Bitmap? = try {
+private fun loadPreview(resolver: ContentResolver, item: GalleryItem, checkActive: () -> Unit): Bitmap? = try {
   if (item.video) resolver.loadThumbnail(item.uri, Size(384, 384), null)
-  else resolver.openInputStream(item.uri)?.use { input ->
-    val decoder = BitmapRegionDecoder.newInstance(input, false) ?: return@use null
-    try {
-      val region = Rect(0, 0, decoder.width, minOf(decoder.height, decoder.width * 2))
-      val options = BitmapFactory.Options().apply {
-        inSampleSize = 1
-        while (region.width() / inSampleSize > 512) inSampleSize *= 2
-      }
-      decoder.decodeRegion(region, options)
-    } finally {
-      decoder.recycle()
-    }
-  }
+  else screenshotThumbnail(resolver, item.uri, 512, checkActive)
 } catch (cancelled: CancellationException) {
   throw cancelled
 } catch (_: Exception) {

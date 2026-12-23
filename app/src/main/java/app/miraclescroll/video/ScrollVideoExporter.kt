@@ -202,9 +202,7 @@ internal object ScrollVideoExporter {
           }
         }
 
-        val decoder = source.decoder(resolver)
-        try {
-          check(decoder.width == source.size.width && decoder.height == source.size.height)
+        source.withDecoder(resolver) { decoder ->
           if (input == null) {
             SoftwareVideoRenderer(plan).use { renderer ->
               for (index in 0..plan.frameCount) {
@@ -229,15 +227,13 @@ internal object ScrollVideoExporter {
             renderer.start(input)
             for (index in 0 until plan.frameCount) {
               drain(false)
-              renderer.draw(decoder, index)
+              renderer.draw(decoder, index, checkActive)
               if (index % 3 == 0) onProgress(index.toFloat() / plan.frameCount)
             }
             codec.signalEndOfInputStream()
           }
           drain(true)
           check(written == plan.frameCount) { "Incomplete video" }
-        } finally {
-          decoder.recycle()
         }
       } finally {
         input?.release()

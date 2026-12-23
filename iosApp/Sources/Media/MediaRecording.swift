@@ -46,34 +46,64 @@ struct MediaRecording {
         if access.videoDuration(microseconds: length) != nil { throw ImportIssue.duration }
     }
 
-    func stitch(progress: (Double) -> Void) throws -> CGImage {
-        let session = RecordingImport()
+    /// Both passes decode in presentation order. The journal and raster live
+    /// for exactly one import and never hold the complete movie in memory.
+    func render<T>(progress: (Double) -> Void, consume: (URL, Int, Int) throws -> T) throws -> T {
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = try WindowJournal(folder.appendingPathComponent("windows"))
+        let stream = RecordingStream()
         var size: CGSize?
-        try read(luma: true, size: &size) { buffer, time in
-            // During a flick a single intermediate frame may be the only overlap.
-            try withPlane(buffer, luma: true) { plane in
-                try session.observe(sample: plane.sample(time: time), isCancelled: MediaEngine.isCancelled)
-            }
-            progress(0.58 * min(1, Double(time) / Double(duration)))
+        var reported = -1.0
+        func report(_ value: Double) {
+            guard value >= reported + 0.002 else { return }
+            reported = value
+            progress(value)
         }
-        try Task.checkCancellation()
-        let plan = try session.finish(isCancelled: MediaEngine.isCancelled)
+        try read(luma: true, size: &size) { buffer, time in
+            try withPlane(buffer, luma: true) { plane in
+                let sample = try plane.sample(time: time)
+                try journal.append(stream.observe(sample: sample, isCancelled: MediaEngine.isCancelled))
+            }
+            report(0.58 * min(1, Double(time) / Double(duration)))
+        }
+        try autoreleasepool { try journal.append(stream.finish(isCancelled: MediaEngine.isCancelled)) }
+        let width = Int(stream.width), height = Int(stream.height)
+        let bytes = width * height * 4
+        guard height > 0 else { throw ImportIssue.motion }
+        if let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           free < bytes + (8 << 20) { throw CocoaError(.fileWriteOutOfSpace) }
         progress(0.62)
         try Task.checkCancellation()
-        let output = try MediaCanvas(plan)
-        var pages = [Int64: ImportPage]()
-        for page in plan.pages { pages[page.timeUs] = page }
-
-        // Decode sequentially again. Seeking to keyframes could move a patch
-        // by a few rows, especially in variable frame rate screen recordings.
+        let raw = folder.appendingPathComponent("rows")
+        try Data().write(to: raw)
+        let raster = try RecordingRows(raw, stream: stream)
+        try journal.rewind()
+        var current = try journal.next()
         try read(luma: false, size: &size) { buffer, time in
-            guard let page = pages.removeValue(forKey: time) else { return }
-            try withPlane(buffer, luma: false) { try output.draw(page, from: $0) }
-            progress(0.62 + 0.35 * min(1, Double(time) / Double(duration)))
+            // A shared endpoint can be the last requested frame of a window
+            // and the first requested frame of its successor. Decode it once.
+            while let page = current?.pages.removeValue(forKey: time) {
+                try autoreleasepool {
+                    guard let part = current else { throw ImportIssue.motion }
+                    try withPlane(buffer, luma: false) { try raster.draw(page, from: $0, in: part.window) }
+                    if part.pages.isEmpty {
+                        try raster.blend(part.window)
+                        current = nil
+                    }
+                }
+                if current != nil { break }
+                current = try journal.next()
+            }
+            report(0.62 + 0.23 * min(1, Double(time) / Double(duration)))
         }
-        let image = try output.finish()
+        guard current == nil else { throw ImportIssue.motion }
+        try raster.close()
+        try Task.checkCancellation()
+        let result = try consume(raw, width, height)
         progress(1)
-        return image
+        return result
     }
 
     private func read(luma: Bool, size: inout CGSize?,
@@ -123,7 +153,7 @@ struct MediaRecording {
             }
             if !more { break }
         }
-        guard reader.status == .completed, last > 0, end >= duration - max(500_000, duration / 10) else {
+        guard reader.status == .completed, last > 0, end >= duration - 500_000 else {
             throw ImportIssue.unreadableVideo
         }
     }
@@ -138,5 +168,146 @@ struct MediaRecording {
         let stride = luma ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
         guard let base, stride >= width * (luma ? 1 : 4) else { throw ImportIssue.unreadableVideo }
         try body(MediaPlane(base, width: width, height: height, stride: stride, axes: axes, luma: luma))
+    }
+}
+
+private final class WindowJournal {
+    final class Part {
+        let window: RecordingWindow
+        var pages = [Int64: ImportPage]()
+
+        init(_ window: RecordingWindow) {
+            self.window = window
+            for page in window.plan.pages { pages[page.timeUs] = page }
+        }
+    }
+
+    private let file: FileHandle
+    private var remaining = 0
+
+    init(_ url: URL) throws {
+        try Data().write(to: url)
+        file = try FileHandle(forUpdating: url)
+    }
+
+    func append(_ window: RecordingWindow?) throws {
+        guard let window else { return }
+        let data = SampleBytes.shared.data(bytes: window.encode())
+        var length = UInt32(data.count).littleEndian
+        try withUnsafeBytes(of: &length) { try file.write(contentsOf: $0) }
+        try file.write(contentsOf: data)
+        remaining += 1
+    }
+
+    func rewind() throws { try file.seek(toOffset: 0) }
+
+    func next() throws -> Part? {
+        guard remaining > 0 else { return nil }
+        guard let header = try file.read(upToCount: 4), header.count == 4 else { throw ImportIssue.motion }
+        let length = header.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
+        guard (1...16 << 20).contains(length),
+              let data = try file.read(upToCount: length), data.count == length else { throw ImportIssue.motion }
+        remaining -= 1
+        return try Part(WindowCodec.shared.decode(bytes: SampleBytes.shared.doCopy(data: data)))
+    }
+}
+
+/// The document can grow in either direction. Write the selected pixels
+/// straight to their final file offsets. The second halves of crossfades use
+/// a separate, reusable scratch file so decode order never affects a blend.
+private final class RecordingRows {
+    private let file, alternate: FileHandle
+    private let top: Int64
+    private let width, height, stride: Int
+    private let buffer: UnsafeMutableRawPointer
+    private let stripRows = 64
+
+    init(_ url: URL, stream: RecordingStream) throws {
+        let scratch = url.appendingPathExtension("blend")
+        try Data().write(to: scratch)
+        alternate = try FileHandle(forUpdating: scratch)
+        try FileManager.default.removeItem(at: scratch)
+        file = try FileHandle(forUpdating: url)
+        width = Int(stream.width)
+        height = Int(stream.height)
+        top = stream.top
+        stride = width * 4
+        buffer = .allocate(byteCount: stride * stripRows, alignment: 64)
+    }
+
+    deinit { buffer.deallocate() }
+
+    func close() throws {
+        guard try file.seekToEnd() == UInt64(height * stride) else { throw ImportIssue.motion }
+        try file.close()
+        try alternate.close()
+    }
+
+    private func transfer(_ handle: FileHandle, _ offset: Int, _ data: UnsafeMutableRawPointer,
+                          _ count: Int, read: Bool = false) throws {
+        var at = 0
+        while at < count {
+            let result = read
+                ? pread(handle.fileDescriptor, data + at, count - at, off_t(offset + at))
+                : pwrite(handle.fileDescriptor, data + at, count - at, off_t(offset + at))
+            if result < 0 && errno == EINTR { continue }
+            if result < 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            guard result > 0 else { throw ImportIssue.motion }
+            at += result
+        }
+    }
+
+    func draw(_ page: ImportPage, from plane: MediaPlane, in window: RecordingWindow) throws {
+        let base = Int(window.origin - top)
+        let live = Int(window.start)..<Int(window.end)
+        guard plane.width == width, Int(window.plan.width) == width,
+              base + live.lowerBound >= 0, base + live.upperBound <= height else { throw ImportIssue.motion }
+        func copy(_ range: Range<Int>, x: Int, count: Int, alternateHalf: Bool) throws {
+            let rows = range.clamped(to: live)
+            let destination = alternateHalf ? alternate : file
+            let origin = alternateHalf ? 0 : base
+            for y in Swift.stride(from: rows.lowerBound, to: rows.upperBound, by: stripRows) {
+                let n = min(stripRows, rows.upperBound - y)
+                try plane.copy(x: x, y: y - Int(page.position), count: count, rows: n,
+                               into: buffer, stride: count * 4)
+                let offset = (origin + y) * stride + x * 4
+                if count == width {
+                    try transfer(destination, offset, buffer, n * stride)
+                } else {
+                    for row in 0..<n {
+                        try transfer(destination, offset + row * stride, buffer + row * count * 4, count * 4)
+                    }
+                }
+            }
+        }
+        for patch in page.patches {
+            let y = Int(patch.destinationY)
+            try copy(y..<(y + Int(patch.height)), x: Int(patch.x), count: Int(patch.width), alternateHalf: false)
+        }
+        for fade in window.plan.fades {
+            let start = Int(fade.startY), end = Int(fade.endY), middle = (start + end) / 2
+            if page.sourceIndex == fade.afterSourceIndex {
+                try copy(start..<middle, x: 0, count: width, alternateHalf: true)
+            } else if page.sourceIndex == fade.beforeSourceIndex {
+                try copy(middle..<end, x: 0, count: width, alternateHalf: true)
+            }
+        }
+    }
+
+    func blend(_ window: RecordingWindow) throws {
+        let live = Int(window.start)..<Int(window.end)
+        let base = Int(window.origin - top)
+        for fade in window.plan.fades {
+            let range = Int(fade.startY)..<Int(fade.endY)
+            for y in range.clamped(to: live) {
+                try Task.checkCancellation()
+                let offset = (base + y) * stride
+                try transfer(file, offset, buffer, stride, read: true)
+                try transfer(alternate, y * stride, buffer + stride, stride, read: true)
+                MediaCanvas.blendRow(buffer, other: buffer + stride, original: buffer + 2 * stride,
+                                     width: width, index: y - range.lowerBound, length: range.count)
+                try transfer(file, offset, buffer, stride)
+            }
+        }
     }
 }

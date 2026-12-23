@@ -32,98 +32,71 @@ struct ImportReview: View {
     @State private var browsing = false
     @State private var showPremium = false
     @State private var manual = false
+    @State private var sortRevision = 0
+    @State private var arranging = false
     @State private var status: String?
-    @State private var progress: Double?
+    @State private var conversion: Conversion?
+    @State private var opened = false
+    @State private var panels: [UIImage] = []
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var work: Task<Void, Never>?
     @State private var failure: String?
     @State private var restricted = false
     @State private var player: AVPlayer?
+    @State private var duration: Double?
     private var display: CGSize { UIScreen.main.nativeBounds.size }
 
     var body: some View {
         NavigationStack {
-            List {
-                if files.isEmpty {
-                    ContentUnavailableView(input.video ? "Choose a recording" : "Choose screenshots",
-                        systemImage: input.video ? "video" : "photo.stack",
-                        description: Text(input.video
-                            ? "Choose a recording of one page scrolling vertically."
-                            : "Choose two or more overlapping screenshots. We’ll find the order."))
-                        .listRowBackground(Color.clear)
-                } else if input.video {
-                    if let player {
-                        VideoPlayer(player: player).frame(height: 300)
+            ScrollView {
+                VStack(spacing: 20) {
+                    if files.isEmpty {
+                        ContentUnavailableView(input.video ? "Choose a recording" : "Choose screenshots",
+                            systemImage: input.video ? "video" : "photo.stack",
+                            description: Text(input.video
+                                ? "Choose a recording of one page scrolling vertically."
+                                : "Choose two or more overlapping screenshots. We’ll find the order."))
+                            .frame(minHeight: 235)
+                    } else if input.video {
+                        if let player {
+                            RecordingPreview(player: player, poster: panels.first, seconds: duration)
+                        }
+                    } else {
+                        ScreenshotReel(files: files, manual: manual, sortRevision: sortRevision,
+                                       sort: { run { try await sort() } },
+                                       move: move, reorder: reorder, remove: removePage,
+                                       inspect: { preview = $0 }, arranging: $arranging)
                     }
-                } else {
-                    Section {
-                        ForEach(Array(files.enumerated()), id: \.element) { index, file in
-                            HStack(spacing: 2) {
-                                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 25)
-                                Button {
-                                    preview = file
-                                } label: {
-                                    Thumbnail(file: file)
-                                        .frame(width: 72, height: 100)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .overlay(alignment: .bottomTrailing) {
-                                            Image(systemName: "plus.magnifyingglass")
-                                                .font(.caption.bold()).padding(5)
-                                                .foregroundStyle(.primary)
-                                                .background(.regularMaterial, in: Circle()).padding(3)
-                                        }
-                                }.accessibilityLabel("Preview screenshot \(index + 1)")
-                                Spacer()
-                                Button { move(index, -1) } label: {
-                                    Image(systemName: "arrow.up").frame(width: 44, height: 44).contentShape(Rectangle())
-                                }.accessibilityLabel("Move up").disabled(index == 0)
-                                Button { move(index, 1) } label: {
-                                    Image(systemName: "arrow.down").frame(width: 44, height: 44).contentShape(Rectangle())
-                                }.accessibilityLabel("Move down").disabled(index == files.count - 1)
-                                Button(role: .destructive) {
-                                    remove(files.remove(at: index))
-                                    manual = true
-                                } label: {
-                                    Image(systemName: "minus.circle").frame(width: 44, height: 44).contentShape(Rectangle())
-                                }.accessibilityLabel("Remove")
-                            }.labelStyle(.iconOnly).buttonStyle(.borderless).controlSize(.large)
-                        }
-                        .onMove { offsets, dest in files.move(fromOffsets: offsets, toOffset: dest); manual = true }
-                    } header: {
-                        HStack {
-                            Text(manual ? "Manual order" : "Suggested order")
-                            Spacer()
-                            if files.count > 1 { Button("Auto-sort") { run { try await sort() } } }
-                        }
-                    } footer: { Text("Check the order from top to bottom. Each image should overlap the next one.") }
+                    sourceActions
                 }
-                Section {
-                    Button(input.video && !files.isEmpty ? "Replace from Photos" : "Choose from Photos",
-                           systemImage: "photo.on.rectangle") { picking = true }
-                    Button("Browse Files", systemImage: "folder") { browsing = true }
-                }
+                .padding(.top, 12).padding(.bottom, 18)
             }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .scrollBounceBehavior(.basedOnSize)
             .disabled(work != nil)
             .navigationTitle(input.video ? "Screen Recording" : "Join Screenshots")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { if let work { work.cancel() } else { dismiss() } }
+                        .accessibilityHidden(conversion != nil)
                 }
             }
             .safeAreaInset(edge: .bottom) {
                 if let status {
-                    Group {
-                        if let progress { ProgressView(status, value: progress) }
-                        else { ProgressView(status) }
-                    }.padding().frame(maxWidth: .infinity).background(.bar)
+                    ProgressView(status).padding().frame(maxWidth: .infinity).background(.bar)
                 } else if !files.isEmpty {
-                    Button { run { try await create() } } label: {
-                        Text("Create Screenshot").bold().frame(maxWidth: .infinity)
+                    Button { run(preparing: false) { try await create() } } label: {
+                        Label("Create Screenshot", systemImage: "sparkles")
+                            .foregroundStyle(colorScheme == .dark ? Night.sky : .white)
+                            .bold().frame(maxWidth: .infinity).padding(.vertical, 2)
                     }
-                    .disabled(!input.video && files.count < 2)
+                    .disabled(work != nil || (!input.video && files.count < 2))
                     .buttonStyle(.borderedProminent).controlSize(.large).padding().background(.bar)
                 }
             }
+            .accessibilityHidden(conversion != nil)
             .quickLookPreview($preview, in: files)
             .photosPicker(isPresented: $picking, selection: $picks, maxSelectionCount: input.video ? 1 : nil,
                           selectionBehavior: .ordered, matching: input.video ? .videos : .images, preferredItemEncoding: .current)
@@ -157,7 +130,13 @@ struct ImportReview: View {
                 Button("OK", role: .cancel) {}
             } message: { Text(failure ?? "") }
             .sheet(isPresented: $showPremium) { PremiumSheet() }
-            .interactiveDismissDisabled(work != nil)
+            .task(id: files) {
+                panels = []
+                let sources = files
+                let images = await SourcePreviews.load(sources, video: input.video)
+                guard !Task.isCancelled, sources == files else { return }
+                panels = images
+            }
             .task {
                 guard !initialized else { return }
                 initialized = true
@@ -169,29 +148,91 @@ struct ImportReview: View {
                 } else { picking = true }
             }
             .onDisappear {
-                guard preview == nil, !picking, !browsing, !showPremium else { return }
+                guard preview == nil, !picking, !browsing, !showPremium, !arranging else { return }
                 work?.cancel()
                 player?.pause()
                 files.forEach(remove)
             }
         }
+        .accessibilityHidden(conversion != nil)
+        .allowsHitTesting(conversion == nil)
+        .overlay {
+            if let conversion {
+                ConversionScene(conversion: conversion, panels: panels,
+                                cancel: { work?.cancel() }, open: openResult)
+                    .transition(.opacity)
+            }
+        }
+        .interactiveDismissDisabled(work != nil || conversion != nil)
+        .animation(.easeOut(duration: reduced ? 0.12 : 0.24), value: conversion != nil)
+    }
+
+    private var sourceActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { sourceButtons }
+            VStack(spacing: 12) { sourceButtons }
+        }.padding(.horizontal, 18)
+    }
+
+    @ViewBuilder
+    private var sourceButtons: some View {
+        sourceButton("Photos", icon: "photo.on.rectangle", action: { picking = true })
+        sourceButton("Files", icon: "folder", action: { browsing = true })
+    }
+
+    private func sourceButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.body.weight(.medium))
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+        }
+        .buttonStyle(MiraclePress()).foregroundStyle(.tint)
+        .accessibilityLabel(input.video && !files.isEmpty ? "Replace from \(title)" : "Choose from \(title)")
+    }
+
+    private func reorder(_ from: IndexSet, _ to: Int) {
+        files.move(fromOffsets: from, toOffset: to)
+        manual = true
+    }
+
+    private func openResult() {
+        guard !opened, let result = conversion?.result else { return }
+        opened = true
+        created(result.item)
     }
 
     private func remove(_ url: URL) { try? FileManager.default.removeItem(at: url) }
 
+    private func removePage(_ index: Int) {
+        guard files.indices.contains(index) else { return }
+        withAnimation(reduced ? nil : .snappy) {
+            remove(files.remove(at: index))
+            manual = true
+        }
+    }
+
     private func move(_ index: Int, _ direction: Int) {
-        withAnimation { files.swapAt(index, index + direction); manual = true }
+        guard files.indices.contains(index), files.indices.contains(index + direction) else { return }
+        withAnimation(reduced ? .easeOut(duration: 0.15) : .snappy(duration: 0.32)) {
+            files.swapAt(index, index + direction)
+            manual = true
+        }
     }
 
     private func validateCount(_ added: Int) throws {
         if !input.video && store.access.screenshotCount(count: Int32(files.count + added)) != nil { throw ImportIssue.count }
     }
 
-    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard work == nil else { return }
-        status = "Reading files…"
+    private func run(preparing: Bool = true, _ operation: @escaping @MainActor () async throws -> Void) {
+        guard work == nil, conversion == nil else { return }
+        status = preparing ? "Reading files…" : nil
         work = Task { @MainActor in
-            defer { work = nil; progress = nil; status = nil }
+            defer {
+                if conversion?.result == nil { conversion = nil }
+                work = nil
+                status = nil
+            }
             do { try await operation() }
             catch {
                 if !Task.isCancelled {
@@ -209,10 +250,13 @@ struct ImportReview: View {
             player?.pause()
             files.forEach(remove)
             files = [url]
+            duration = nil
+            panels = []
             player = AVPlayer(url: url)
             let time = try await AVURLAsset(url: url).load(.duration).seconds
-            guard time.isFinite, time > 0, time < 1e10 else { throw ImportIssue.unreadableVideo }
-            if store.access.videoDuration(microseconds: Int64(ceil(time * 1e6))) != nil { throw ImportIssue.duration }
+            guard time > 0, let micros = Int64(exactly: ceil(time * 1e6)) else { throw ImportIssue.unreadableVideo }
+            duration = time
+            if store.access.videoDuration(microseconds: micros) != nil { throw ImportIssue.duration }
         } else {
             files.append(contentsOf: urls)
             if files.count >= 2 { try await sort() }
@@ -224,29 +268,37 @@ struct ImportReview: View {
         let ordered = try await MediaEngine.ordered(files, access: store.access, display: display)
         try Task.checkCancellation()
         for url in files where !ordered.contains(url) { remove(url) }
-        files = ordered
-        manual = false
+        withAnimation(reduced ? .easeOut(duration: 0.15) : .snappy(duration: 0.34)) {
+            files = ordered
+            manual = false
+            sortRevision += 1
+        }
     }
 
     private func create() async throws {
         player?.pause()
         let access = store.access
-        status = "Building screenshot…"
+        let attempt = Conversion(video: input.video, count: files.count)
+        conversion = attempt
         let update: (Double) -> Void = { value in
-            Task { @MainActor in if status == "Building screenshot…" { progress = value } }
+            Task { @MainActor in
+                guard let current = conversion, value >= current.progress + 0.005 || value == 1 else { return }
+                conversion?.advance(value, for: attempt.id)
+            }
         }
-        let image: CGImage
+        let pending: LocalLibrary.Pending
         if input.video, let url = files.first {
-            image = try await MediaEngine.recording(url, access: access, display: display, progress: update)
+            pending = try await MediaEngine.stageRecording(url, access: access, progress: update)
         } else {
-            image = try await MediaEngine.stitch(files, manual: manual, access: access, display: display, progress: update)
+            let image = try await MediaEngine.stitch(files, manual: manual, access: access, display: display, progress: update)
+            try Task.checkCancellation()
+            conversion?.saving = true
+            guard store.isPremium == access.canCustomizeWatermark else { throw LibraryIssue.changed }
+            pending = try await LocalLibrary.stage(image, access: access, preview: true)
         }
-        try Task.checkCancellation()
-        status = "Saving to library…"
-        guard store.isPremium == access.canCustomizeWatermark else { throw LibraryIssue.changed }
-        let pending = try await LocalLibrary.stage(image, access: access)
         let item = try pending.publish { store.isPremium == access.canCustomizeWatermark }
-        created(item)
+        conversion?.result = .init(item: item, preview: pending.preview,
+                                   width: pending.width, height: pending.height)
     }
 }
 
