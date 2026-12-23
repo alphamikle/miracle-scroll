@@ -555,3 +555,33 @@ extension MediaTests {
         XCTAssertTrue(saved[start..<(start + original.count)].elementsEqual(original))
     }
 }
+
+#if targetEnvironment(simulator)
+extension MediaTests {
+    // Opt in by placing input.mp4 in Documents/ScrollFixture on a dedicated simulator.
+    func testExternalRecordingExport() async throws {
+        let fixture = URL.documentsDirectory.appendingPathComponent("ScrollFixture")
+        let video = fixture.appendingPathComponent("input.mp4")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: video.path), "No external recording supplied")
+        // Compare the same content rows on both platforms. Restore the exact
+        // stored bytes, including the absence of a profile on a fresh simulator.
+        let profile = WatermarkProfile.location
+        let previous = FileManager.default.fileExists(atPath: profile.path) ? try Data(contentsOf: profile) : nil
+        try WatermarkProfile(enabled: false).save(to: profile)
+        addTeardownBlock {
+            if let previous {
+                try previous.write(to: profile, options: .atomic)
+            } else {
+                try FileManager.default.removeItem(at: profile)
+            }
+        }
+        let output = fixture.appendingPathComponent("output-\(UUID().uuidString).png")
+        let pending = try await MediaEngine.stageRecording(video, access: AccessPolicy(premium: true),
+                                                          in: folder) { _ in }
+        defer { pending.discard() }
+        XCTAssertGreaterThan(pending.height, pending.width)
+        try FileManager.default.copyItem(at: pending.draft, to: output)
+        print("External recording exported at \(pending.width) x \(pending.height)")
+    }
+}
+#endif

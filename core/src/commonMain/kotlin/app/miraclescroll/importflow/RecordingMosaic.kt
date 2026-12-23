@@ -3,6 +3,7 @@ package app.miraclescroll.importflow
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class RecordingPatch(val x: Int, val y: Int, val width: Int, val height: Int)
 
@@ -54,6 +55,29 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     val usable = proposed.last - proposed.first + 1
     return if (views.indices.drop(1).any { views[it].position - views[it - 1].position > usable }) changes
     else proposed
+  }
+
+  // A pinned label below an opaque toolbar leaves the document visible
+  // on its sides. Prefer local voting in the exposed document so a finger
+  // marker or a scroll thumb is not copied along with a whole strip.
+  private fun hasPinnedBadge(): Boolean {
+    if (body.first <= changes.first || references.isEmpty()) return false
+    val stride = RECORDING_COLUMNS
+    val anchor = references.first()
+    var rows = 0
+    for (y in changes.first until body.first) {
+      val offset = y * stride
+      var fixedWidth = 0
+      var varyingWidth = 0
+      for (x in 0 until stride) {
+        val i = offset + x
+        val same = references.count { abs(it.value(i) - anchor.value(i)) < 12 }
+        if (same * 5 >= references.size * 4) fixedWidth++
+        if (same * 3 <= references.size * 2) varyingWidth++
+      }
+      if (fixedWidth >= stride / 6 && varyingWidth >= stride / 8 && ++rows >= viewport / 100) return true
+    }
+    return false
   }
 
   // Screen-fixed, uncommon details (e.g. a floating control) are a poor
@@ -128,11 +152,23 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     if (RecordingBands.detect(views) || (views.first().translucent && !hasInteriorControl())) {
       return RecordingBands.plan(views, body, step, checkActive, fades) ?: throw ImportFailure()
     }
-    if (body != changes && !hasInteriorControl()) {
+    val aligned = body != changes && !hasInteriorControl()
+    val preferTiles = aligned && hasPinnedBadge()
+    if (aligned && !preferTiles) {
       // Prefer coherent strips over a patchwork of different instants in
       // animated content. If no complete path exists, retain the tile checks.
       RecordingBands.plan(views, body, step, checkActive, fades, aligned = true)?.let { return it }
     }
+    return try {
+      planTiles(startY, endY, checkActive)
+    } catch (failure: ImportFailure) {
+      // An animated region may still need a single coherent source.
+      if (!preferTiles) throw failure
+      RecordingBands.plan(views, body, step, checkActive, fades, aligned = true) ?: throw failure
+    }
+  }
+
+  private fun planTiles(startY: Int, endY: Int, checkActive: () -> Unit): Map<Long, List<RecordingPatch>> {
     var first = 0
     var end = 0
     val total = views.last().position
@@ -176,7 +212,40 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     return proposals.filterValues { it.isNotEmpty() }.mapKeys { it.key.sample.timeUs }
   }
 
-  private fun select(candidates: List<RecordingView>, y: Int, h: Int): IntArray {
+  private val residuals = mutableMapOf<Pair<RecordingSample, RecordingSample>, Double>()
+
+  // Rounding a resized scroll to whole rows can put identical strokes on
+  // opposite sides of a sample row. Measure one residual over the entire
+  // overlap, never a best shift per tile. Only compare at the midpoint if
+  // it explains the strip and the opposite displacement makes it worse.
+  private fun residual(u: RecordingView, v: RecordingView, top: Int, bottom: Int, rowStep: Int = 2): Double {
+    val dy = v.position - u.position
+    if (dy == 0 || top <= v.position || bottom >= u.position + viewport) return 0.0
+    val shift = residuals.getOrPut(u.sample to v.sample) {
+      (u.sample.refinedOffset(v.sample, dy) - dy) / 2
+    }
+    if (shift == 0.0) return 0.0
+    val step = if (shift > 0) RECORDING_COLUMNS else -RECORDING_COLUMNS
+    val weight = abs(shift)
+    var original = 0.0
+    var aligned = 0.0
+    var opposite = 0.0
+    for (row in top until bottom step rowStep) {
+      for (x in 0 until RECORDING_COLUMNS) {
+        val i = (row - u.position) * RECORDING_COLUMNS + x
+        val j = i - dy * RECORDING_COLUMNS
+        val d = u.sample.value(i) - v.sample.value(j)
+        val a = d + weight * (u.sample.value(i + step) - v.sample.value(j - step) - d)
+        val b = d + weight * (u.sample.value(i - step) - v.sample.value(j + step) - d)
+        original += d * d
+        aligned += a * a
+        opposite += b * b
+      }
+    }
+    return if (aligned * 3 < original && opposite > original) shift else 0.0
+  }
+
+  private fun select(candidates: List<RecordingView>, y: Int, h: Int, refine: Boolean = false): IntArray {
     val n = candidates.size
     val owners = IntArray(RECORDING_COLUMNS / 2)
     // Evaluate a halo as well as the patch itself. Otherwise a finger or a
@@ -190,13 +259,22 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
       val u = candidates[a]
       for (b in a + 1 until n) {
         val v = candidates[b]
+        val shift = if (refine) residual(u, v, top, bottom) else 0.0
+        val step = if (shift > 0) RECORDING_COLUMNS else -RECORDING_COLUMNS
         diff.fill(0)
         for (row in top until bottom step 2) {
           val i = (row - u.position) * RECORDING_COLUMNS
           val j = (row - v.position) * RECORDING_COLUMNS
           for (col in 0 until RECORDING_COLUMNS) {
-            val delta = abs(u.sample.value(i + col) - v.sample.value(j + col))
+            val d = u.sample.value(i + col) - v.sample.value(j + col)
+            val delta = if (shift == 0.0) abs(d) else {
+              val adjacent = u.sample.value(i + col + step) - v.sample.value(j + col - step)
+              abs(d + abs(shift) * (adjacent - d)).roundToInt()
+            }
             if (delta > 14) diff[col / 2] += min(48, delta - 14)
+            // Repeated weak differences also reveal a translucent touch
+            // marker. Keep their vote below the disagreement veto.
+            else if (n >= 3 && delta >= 4) diff[col / 2]++
           }
         }
         for (col in diff.indices) {
@@ -247,8 +325,17 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
     // No consistent observation of most of this line, e.g. an overlay
     // spanning the entire overlap. Do not substitute a different document.
     if (uncertain > owners.size * 2 / 3 && !sameTexture(candidates, y, h)) {
-      if (n == 2 && revealsFooter(candidates[0], candidates[1], y, h)) owners.fill(1)
-      else throw ImportFailure()
+      // Retry the same vote only on a rejected multi-view strip. Patches
+      // still come from unmodified decoded pixels at the original positions.
+      if (!refine && n >= 3) return select(candidates, y, h, refine = true)
+      if (n != 2) throw ImportFailure()
+      if (revealsFooter(candidates[0], candidates[1], y, h)) owners.fill(1)
+      else {
+        // With no third vote, require the displacement to explain the
+        // full strip and halo, then verify signed texture on every row.
+        val shift = residual(candidates[0], candidates[1], top, bottom, rowStep = 1)
+        if (shift == 0.0 || !sameTexture(candidates, y, h, shift)) throw ImportFailure()
+      }
     }
     return owners
   }
@@ -294,7 +381,13 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
 
   // High-rate recordings can have strong quantization noise. Only override
   // the color veto if every view still agrees on detailed, signed texture.
-  private fun sameTexture(views: List<RecordingView>, y: Int, h: Int): Boolean {
+  private fun sameTexture(views: List<RecordingView>, y: Int, h: Int, shift: Double = 0.0): Boolean {
+    fun RecordingSample.at(i: Int, offset: Double): Int {
+      val center = value(i)
+      if (offset == 0.0) return center
+      val adjacent = value(i + if (offset > 0) RECORDING_COLUMNS else -RECORDING_COLUMNS)
+      return (center + abs(offset) * (adjacent - center)).roundToInt()
+    }
     val first = views.first()
     val pixels = h * (RECORDING_COLUMNS - 1)
     for (k in 1 until views.size) {
@@ -306,11 +399,15 @@ class RecordingMosaic @Throws(ImportFailure::class) constructor(private val view
       for (row in y until y + h) {
         val a = (row - first.position) * RECORDING_COLUMNS
         val b = (row - other.position) * RECORDING_COLUMNS
+        var prevU = first.sample.at(a, shift)
+        var prevV = other.sample.at(b, -shift)
         for (x in 1 until RECORDING_COLUMNS) {
-          val u = first.sample.value(a + x)
-          val v = other.sample.value(b + x)
-          val du = u - first.sample.value(a + x - 1)
-          val dv = v - other.sample.value(b + x - 1)
+          val u = first.sample.at(a + x, shift)
+          val v = other.sample.at(b + x, -shift)
+          val du = u - prevU
+          val dv = v - prevV
+          prevU = u
+          prevV = v
           left += du * du
           right += dv * dv
           dot += du * dv

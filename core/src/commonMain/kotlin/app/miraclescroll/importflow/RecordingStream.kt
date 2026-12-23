@@ -4,8 +4,8 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Keep a spatially bounded run, regardless of playback duration. Flush each
- * connected run at the spatial budget. Its last frame becomes the exact first frame
- * of the next run. One entire viewport is shared, even during a fast flick.
+ * connected run at the spatial budget, sharing its last frame with the next
+ * run. At a verified feed revision only the unchanged upper body is shared.
  * The caller journals emitted windows before feeding the next frame.
  */
 class RecordingStream {
@@ -16,6 +16,7 @@ class RecordingStream {
   private var viewport = 0
   private var span = 0
   private var anchor = 0L
+  private var revisedBottom: Long? = null
 
   var width = 0
     private set
@@ -40,7 +41,20 @@ class RecordingStream {
       }
       previous = sample.timeUs
       track.observe(sample)
-      if (!track.atBoundary(span)) {
+      val revision = track.revision
+      if (revision != null) {
+        val window = flush(track, revision.before.sample, poll)
+        // The loaded view shares the verified upper half at this exact anchor.
+        // Earlier windows may already have written part of the obsolete footer.
+        revisedBottom = anchor + viewport
+        active = tracker().also {
+          it.continueFrom(track)
+          it.observe(revision.loaded)
+          revision.bridge?.let { bridge -> it.observe(bridge.sample) }
+          it.observe(sample)
+        }
+        window
+      } else if (!track.atBoundary(span)) {
         active = track
         null
       } else {
@@ -55,7 +69,13 @@ class RecordingStream {
 
   @Throws(ImportFailure::class, CancellationException::class)
   fun finish(isCancelled: () -> Boolean): RecordingWindow? =
-    consume(isCancelled) { track, poll -> flush(track, null, poll) }
+    consume(isCancelled) { track, poll ->
+      val tail = flush(track, null, poll)
+      // Already journaled windows cannot be shortened by either raster writer.
+      // Never leave the previous footer below a partially rewritten feed.
+      if (revisedBottom != null) throw ImportFailure()
+      tail
+    }
 
   private fun consume(
     isCancelled: () -> Boolean, operation: (RecordingTrack, () -> Unit) -> RecordingWindow?
@@ -91,15 +111,17 @@ class RecordingStream {
 
     val rows = viewport + views.last().position
     val bottom = origin + rows
-    val oldBottom = top + height
+    val oldBottom = revisedBottom ?: (top + height)
     if (height != 0 && origin >= top && bottom <= oldBottom) return null
     // At each newly extended end replace half the shared viewport. This
     // removes interior fixed toolbars and never splices in a return journey.
     val start = if (height == 0 || origin < top) 0 else (oldBottom - origin).toInt() - viewport / 2
     val end = if (height == 0 || bottom > oldBottom) rows else (top - origin).toInt() + viewport / 2
     if (start < 0 || end > rows || start >= end) throw ImportFailure()
+    val previousEnd = top + height
     top = minOf(top, origin)
-    val total = maxOf(oldBottom, bottom) - top
+    val total = maxOf(previousEnd, bottom) - top
+    revisedBottom = maxOf(oldBottom, bottom).takeIf { it < previousEnd }
     if (total > Int.MAX_VALUE) throw ImportFailure()
     height = total.toInt()
     val plan = recordingPlan(views, poll, start, end)

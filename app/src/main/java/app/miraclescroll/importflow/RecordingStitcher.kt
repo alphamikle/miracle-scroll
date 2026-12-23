@@ -95,6 +95,7 @@ internal object RecordingStitcher {
         }) { sample, fraction ->
           try {
             track.observe(sample)
+            if (bitmapBudget != null && track.hasRevision) throw NeedsStream()
           } catch (error: ImportFailure) {
             // A fast flick can exhaust the bounded tracker even on a short clip.
             if (bitmapBudget != null) throw NeedsStream()

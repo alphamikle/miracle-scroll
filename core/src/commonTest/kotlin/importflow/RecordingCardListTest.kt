@@ -171,24 +171,71 @@ class RecordingCardListTest {
     assertEquals(bottom + 56, track(held.map { page(doc, it) }).last().position)
   }
 
+  // Simulate a fling into a pinned bottom edge. The same row moves by
+  // different amounts along the viewport, then the list returns to rest.
+  private fun stretched(rest: RecordingSample, amount: Int): RecordingSample {
+    val pixels = IntArray(height * columns) { i ->
+      val y = i / columns
+      val source = if (y in header until height - footer)
+        y + (amount * (height - footer - y) + height / 2) / height else y
+      rest.value(source * columns + i % columns)
+    }
+    return sample(pixels)
+  }
+
+  @Test fun shortRestAfterStretchSurvivesAReverseSwipeAcrossWindows() {
+    for (held in listOf(4, 6)) verifyFastReturn(held, elastic = true)
+  }
+
+  @Test fun shortRestAfterRigidTurnKeepsTheNewlyExposedLastLine() {
+    verifyFastReturn(4, elastic = false)
+  }
+
+  private fun verifyFastReturn(held: Int, elastic: Boolean) {
+    // Start near the bottom, then reverse far enough to flush during the return.
+    val start = 3 * cards * pitch
+    val doc = document(21) + document(42) + document(63) + document(83)
+    val end = start + bottom
+    val stream = RecordingStream()
+    val windows = mutableListOf<RecordingWindow>()
+    val validEnds = mutableSetOf<Long>()
+    var pts = 0L
+    fun feed(frame: RecordingSample, atEnd: Boolean = false) {
+      if (atEnd) validEnds += pts
+      val timed = RecordingSample(pts, width, height, frame.luma)
+      stream.observe(timed) { false }?.let { windows += WindowCodec.decode(it.encode()) }
+      pts += 23_000L
+    }
+    for (top in stops) feed(page(doc, start + top), atEnd = top == bottom)
+    val rest = if (elastic) end else end - 80
+    if (elastic) {
+      val rigid = page(doc, end)
+      // From the peak to the first rigid frame is 322 ms. The hold itself
+      // spans just 69 or 115 ms before the next swipe.
+      for (amount in listOf(22, 28, 32, 31, 28, 25, 20, 15, 13, 12, 10, 8, 6, 4, 2, 1)) {
+        feed(stretched(rigid, amount))
+      }
+    }
+    repeat(held) { feed(page(doc, rest), atEnd = elastic) }
+    assertTrue(windows.isEmpty())
+    for (top in rest - 180 downTo 1 step 180) feed(page(doc, top))
+    feed(page(doc, 0))
+    assertTrue(windows.isNotEmpty(), "expected a flush on the reverse swipe")
+    stream.finish { false }?.let { windows += WindowCodec.decode(it.encode()) }
+    assertEquals(end + height, stream.height)
+    val edge = windows.first()
+    assertEquals(stream.top + stream.height, edge.origin + edge.end)
+    val owner = edge.plan.pages.single { it.patches.any { p -> p.destinationY + p.height == edge.end } }
+    assertTrue(owner.timeUs in validEnds, "wrong bottom owner at ${owner.timeUs} us")
+  }
+
   @Test fun stretchedEndFramesCannotExtendTheListPastItsRestingPosition() {
     val doc = document(83)
     val rest = page(doc, bottom)
-    // Simulate a fling into a pinned bottom edge. The same row moves by
-    // different amounts along the viewport, then the list returns to rest.
-    fun stretched(amount: Int): RecordingSample {
-      val pixels = IntArray(height * columns) { i ->
-        val y = i / columns
-        val source = if (y in header until height - footer)
-          y + (amount * (height - footer - y) + height / 2) / height else y
-        rest.value(source * columns + i % columns)
-      }
-      return sample(pixels)
-    }
     val stream = RecordingStream()
     for (top in stops) stream.observe(page(doc, top)) { false }
     for (amount in listOf(22, 28, 32, 31, 28, 25, 20, 15, 13, 12, 10, 8, 6, 4, 2, 1)) {
-      stream.observe(stretched(amount)) { false }
+      stream.observe(stretched(rest, amount)) { false }
     }
     val held = List(12) { page(doc, bottom) }
     for (sample in held) stream.observe(sample) { false }
