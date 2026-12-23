@@ -46,17 +46,24 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-internal fun ImportScreen(model: ImportModel, pick: () -> Unit, close: () -> Unit) {
+internal fun ImportScreen(model: ImportModel, pick: () -> Unit, close: () -> Unit, open: () -> Unit) {
   val state = model.state.collectAsStateWithLifecycle().value
   val view = LocalView.current
   val exit = {
-    if (model.requestClose()) close()
+    if (model.state.value.published != null) open()
+    else if (model.requestClose()) close()
   }
   BackHandler(onBack = exit)
-  DisposableEffect(view, state.busy) {
+  DisposableEffect(view, state.busy, state.published) {
     val old = view.keepScreenOn
-    if (state.busy) view.keepScreenOn = true
+    if (state.busy && state.published == null) view.keepScreenOn = true
     onDispose { view.keepScreenOn = old }
+  }
+  val grid = rememberLazyGridState()
+  val panels = rememberConversionPanels(state)
+  if (state.phase == ImportPhase.Creating || state.phase == ImportPhase.Committing || state.phase == ImportPhase.Saved) {
+    ConversionScene(state, model::cancel, open, panels)
+    return
   }
   GlassBackdrop {
     BoxWithConstraints(
@@ -65,10 +72,9 @@ internal fun ImportScreen(model: ImportModel, pick: () -> Unit, close: () -> Uni
     ) {
       val compact = maxHeight < 360.dp * LocalDensity.current.fontScale
       Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
-        val grid = rememberLazyGridState()
         if (!compact) Header(state.recording, exit)
         if (state.busy) {
-          Progress(state, model::cancel, compact, exit)
+          Checking(model::cancel, compact, exit)
         } else {
           val selected = state.sources.isNotEmpty()
           LazyVerticalGrid(
@@ -285,28 +291,17 @@ private fun CreateButton(enabled: Boolean, separated: Boolean, create: () -> Uni
 }
 
 @Composable
-private fun Progress(state: ImportState, cancel: () -> Unit, compact: Boolean, close: () -> Unit) {
+private fun Checking(cancel: () -> Unit, compact: Boolean, close: () -> Unit) {
   Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)) {
     if (compact) IconButton(onClick = close, modifier = Modifier.align(Alignment.Start)) {
       Icon(Icons.Outlined.Close, stringResource(R.string.import_close))
     }
-    if (state.phase == ImportPhase.Creating) {
-      CircularProgressIndicator(progress = { state.progress }, modifier = Modifier.size(72.dp))
-      Text(stringResource(R.string.import_progress, (state.progress * 100).toInt()),
-        style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-    } else {
-      CircularProgressIndicator()
-      Text(stringResource(when (state.phase) {
-        ImportPhase.Checking -> R.string.import_checking
-        else -> R.string.import_opening
-      }))
-    }
-    if (state.phase == ImportPhase.Checking || state.phase == ImportPhase.Creating) {
-      OutlinedButton(onClick = cancel, modifier = Modifier.heightIn(min = 48.dp)) {
-        Text(stringResource(android.R.string.cancel))
-      }
+    CircularProgressIndicator()
+    Text(stringResource(R.string.import_checking))
+    OutlinedButton(onClick = cancel, modifier = Modifier.heightIn(min = 48.dp)) {
+      Text(stringResource(android.R.string.cancel))
     }
   }
 }

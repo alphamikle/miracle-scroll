@@ -59,7 +59,8 @@ struct EditorControls: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(.bar)
+        .scrollGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .padding(.horizontal, 8).padding(.vertical, 6)
     }
 
     private var edges: some View {
@@ -173,7 +174,8 @@ struct EditorControls: View {
             }
         }
         .foregroundStyle(active ? Color.accentColor : .primary)
-        .frame(maxWidth: .infinity, minHeight: 48)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(active ? AnyShapeStyle(.tint.opacity(0.14)) : AnyShapeStyle(.clear), in: Capsule())
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(locked ? "\(name), Premium" : name)

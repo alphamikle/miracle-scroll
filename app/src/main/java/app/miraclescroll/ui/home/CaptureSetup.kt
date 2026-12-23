@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.sp
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
+import app.miraclescroll.ui.theme.LocalNotices
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -53,6 +53,7 @@ private enum class SetupStep { Overlay, Accessibility }
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CaptureSetup(access: HomeAccess, onRefresh: () -> Unit) {
+  val notices = LocalNotices.current
   val context = LocalContext.current
   var pending by rememberSaveable { mutableStateOf<SetupStep?>(null) }
   var returned by rememberSaveable { mutableStateOf<SetupStep?>(null) }
@@ -75,7 +76,7 @@ internal fun CaptureSetup(access: HomeAccess, onRefresh: () -> Unit) {
     } catch (e: RuntimeException) {
       if (e !is ActivityNotFoundException && e !is SecurityException) throw e
       pending = null
-      Toast.makeText(context, R.string.home_settings_unavailable, Toast.LENGTH_LONG).show()
+      notices.show(R.string.home_settings_unavailable)
     }
   }
 

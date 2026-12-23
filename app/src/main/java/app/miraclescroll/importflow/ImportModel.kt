@@ -74,6 +74,18 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
     if (cache != null) Dispatchers.IO.asExecutor().execute { cache.close() }
   }
 
+  // Process recreation during the reveal must not recreate the already published file.
+  fun restore(request: ImportRequest, published: Uri?) {
+    if (initialized) return
+    if (published == null) {
+      receive(request, request.recording)
+      return
+    }
+    initialized = true
+    mutable.value = ImportState(recording = request.recording, sources = request.uris.map { ImportSource(it) },
+      phase = ImportPhase.Saved, published = published)
+  }
+
   // A new share replaces an earlier selection, never appends to it. Protect an in-flight save.
   fun receive(request: ImportRequest?, recording: Boolean): Boolean {
     if (state.value.phase == ImportPhase.Checking) cancel()
@@ -111,9 +123,10 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
         val checked = withContext(Dispatchers.IO) {
           request.checkSize()
           access.checkAccess()
-          request.uris.mapNotNull { uri ->
+          request.uris.mapIndexedNotNull { index, uri ->
             try {
-              app.inspectSource(uri, request.recording, access)
+              val preview = index == 0 || index == request.uris.size / 2 || index == request.uris.lastIndex
+              app.inspectSource(uri, request.recording, access, preview)
             } catch (e: CancellationException) {
               throw e
             } catch (e: ImportRestricted) {
@@ -197,7 +210,8 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
         val uri = ImportEngine.create(app, old.request.uris, old.recording, access, old.order, old.manual,
           beginCommit = attempt::beginCommit) { fraction ->
           if (fraction.isFinite()) mutable.update {
-            if (it.attempt === attempt) it.copy(progress = fraction.coerceIn(0f, 1f)) else it
+            if (it.attempt === attempt && it.phase == ImportPhase.Creating && fraction > it.progress)
+              it.copy(progress = fraction.coerceAtMost(1f)) else it
           }
         }
         attempt.finish(old.copy(phase = ImportPhase.Saved, published = uri))
@@ -236,7 +250,7 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
 
   fun requestClose(): Boolean {
     cancel()
-    return state.value.phase != ImportPhase.Committing
+    return !state.value.busy
   }
 
   fun cancel() {

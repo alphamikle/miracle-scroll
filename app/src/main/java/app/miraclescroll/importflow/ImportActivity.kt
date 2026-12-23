@@ -4,7 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
-import android.widget.Toast
+import app.miraclescroll.ui.theme.NoticeHost
+import app.miraclescroll.ui.theme.NoticeState
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,15 +14,12 @@ import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVis
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import app.miraclescroll.R
 import app.miraclescroll.gallery.GalleryActivity
 import app.miraclescroll.ui.theme.MiracleScrollTheme
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 class ImportActivity : ComponentActivity() {
+  private val notices = NoticeState()
   companion object {
     private const val IMAGES = "app.miraclescroll.IMPORT_IMAGES"
     private const val RECORDING = "app.miraclescroll.IMPORT_RECORDING"
@@ -50,21 +48,22 @@ class ImportActivity : ComponentActivity() {
       if (savedInstanceState != null) {
         val recording = savedInstanceState.getBoolean("recording")
         val uris = savedInstanceState.getStringArrayList("selection").orEmpty().map(android.net.Uri::parse)
-        model.receive(ImportRequest(recording, uris), recording)
+        val published = savedInstanceState.getString("published")?.let(android.net.Uri::parse)
+        model.restore(ImportRequest(recording, uris), published)
       } else receive(intent)
-    }
-    lifecycleScope.launch {
-      repeatOnLifecycle(Lifecycle.State.RESUMED) {
-        val result = model.state.first { it.published != null }
-        startActivity(GalleryActivity.published(this@ImportActivity, requireNotNull(result.published)))
-        finish()
-      }
     }
     setContent {
       MiracleScrollTheme(dynamicColor = false) {
-        ImportScreen(model, ::pick, ::finish)
+        NoticeHost(notices) { ImportScreen(model, ::pick, ::finish, ::openGallery) }
       }
     }
+  }
+
+  private fun openGallery() {
+    if (isFinishing || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+    val uri = model.state.value.published ?: return
+    startActivity(GalleryActivity.published(this, uri))
+    finish()
   }
 
   override fun onResume() {
@@ -82,6 +81,7 @@ class ImportActivity : ComponentActivity() {
     outState.putBoolean("recording", request.recording)
     outState.putStringArrayList("selection", ArrayList(request.uris.map { it.toString() }))
     outState.putBoolean("picking", picking)
+    outState.putString("published", model.state.value.published?.toString())
     super.onSaveInstanceState(outState)
   }
 
@@ -104,7 +104,7 @@ class ImportActivity : ComponentActivity() {
       picking = false
       setIntent(incoming)
     } else {
-      Toast.makeText(this, R.string.import_busy, Toast.LENGTH_SHORT).show()
+      notices.show(R.string.import_busy)
     }
   }
 

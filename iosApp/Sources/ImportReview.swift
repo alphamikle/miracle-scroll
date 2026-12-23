@@ -171,7 +171,7 @@ struct ImportReview: View {
     @ViewBuilder
     private var footer: some View {
         if let status {
-            ProgressView(status).padding().frame(maxWidth: .infinity).background(.bar)
+            ProgressView(status).padding().scrollGlass(in: Capsule()).padding(.bottom, 8)
         } else if !files.isEmpty {
             Button { run(preparing: false) { try await create() } } label: {
                 Label("Create Screenshot", systemImage: "sparkles")
@@ -179,7 +179,7 @@ struct ImportReview: View {
                     .bold().frame(maxWidth: .infinity).padding(.vertical, 2)
             }
             .disabled(work != nil || (!input.video && files.count < 2))
-            .buttonStyle(.borderedProminent).controlSize(.large).padding().background(.bar)
+            .scrollAction(prominent: true).controlSize(.large).padding(.horizontal, 18).padding(.vertical, 8)
         }
     }
 
@@ -232,10 +232,9 @@ struct ImportReview: View {
         Button(action: action) {
             Label(title, systemImage: icon).font(.body.weight(.medium))
                 .fixedSize(horizontal: true, vertical: false)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .frame(maxWidth: .infinity, minHeight: 30)
         }
-        .buttonStyle(MiraclePress()).foregroundStyle(.tint)
+        .scrollAction().foregroundStyle(.tint)
         .accessibilityLabel(input.video && !files.isEmpty ? "Replace from \(title)" : "Choose from \(title)")
     }
 

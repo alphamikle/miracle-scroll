@@ -6,7 +6,7 @@ import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
+import app.miraclescroll.ui.theme.LocalNotices
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -145,15 +145,16 @@ internal fun HomeScreen(
 
 @Composable
 private fun XiaomiBackgroundSettings() {
+  val notices = LocalNotices.current
   val context = LocalContext.current
   var expanded by rememberSaveable { mutableStateOf(false) }
   fun open(intent: Intent) {
     try {
       context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
-      Toast.makeText(context, R.string.home_settings_unavailable, Toast.LENGTH_LONG).show()
+      notices.show(R.string.home_settings_unavailable)
     } catch (_: SecurityException) {
-      Toast.makeText(context, R.string.home_settings_unavailable, Toast.LENGTH_LONG).show()
+      notices.show(R.string.home_settings_unavailable)
     }
   }
   HomePanel {

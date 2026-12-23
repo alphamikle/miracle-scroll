@@ -57,7 +57,7 @@ struct ScreenshotReel: View {
                                         Image(systemName: "plus.magnifyingglass")
                                             .font(.subheadline.weight(.semibold))
                                             .frame(width: 34, height: 34)
-                                            .background(.regularMaterial, in: Circle()).padding(10)
+                                            .scrollGlass(in: Circle()).padding(10)
                                     }
                                     .shadow(color: Night.sky.opacity(0.14), radius: 7, y: 4)
                             }
@@ -96,7 +96,7 @@ struct ScreenshotReel: View {
                         remove(index)
                     }.tint(.red)
                 }
-                .buttonStyle(.bordered).buttonBorderShape(.circle).labelStyle(.iconOnly)
+                .scrollAction().buttonBorderShape(.circle).labelStyle(.iconOnly)
                 .controlSize(.large)
                 .sensoryFeedback(.selection, trigger: focus)
                 Text("Swipe to review. Use the arrows to move a page.")

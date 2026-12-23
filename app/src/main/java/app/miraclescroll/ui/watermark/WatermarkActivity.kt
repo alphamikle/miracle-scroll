@@ -3,7 +3,8 @@ package app.miraclescroll.ui.watermark
 import android.app.Application
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
+import app.miraclescroll.ui.theme.NoticeHost
+import app.miraclescroll.ui.theme.NoticeState
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -56,13 +57,14 @@ class WatermarkActivity : ComponentActivity() {
       val granted = AccessPolicy(premium).canCustomizeWatermark
       LaunchedEffect(granted, editor.saved) { if (!granted || editor.saved) finish() }
       if (granted) MiracleScrollTheme(dynamicColor = false) {
-        WatermarkScreen(editor, ::finish)
+        NoticeHost(editor.notices) { WatermarkScreen(editor, ::finish) }
       }
     }
   }
 }
 
 internal class WatermarkDraft(private val app: Application) : AndroidViewModel(app) {
+  val notices = NoticeState()
   var profile by mutableStateOf(WatermarkStore.read(app))
   var busy by mutableStateOf(false)
     private set
@@ -105,7 +107,7 @@ internal class WatermarkDraft(private val app: Application) : AndroidViewModel(a
       } catch (e: CancellationException) {
         throw e
       } catch (_: Exception) {
-        Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+        notices.show(message)
       } finally {
         busy = false
       }

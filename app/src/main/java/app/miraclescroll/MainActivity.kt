@@ -16,7 +16,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.system.OsConstants
 import android.util.Log
-import android.widget.Toast
+import app.miraclescroll.ui.theme.NoticeHost
+import app.miraclescroll.ui.theme.NoticeState
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,6 +56,7 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+  private val notices = NoticeState()
   private var refresh by mutableIntStateOf(0)
   private var previouslyAllowedNotifications: Boolean? = null
 
@@ -68,7 +70,7 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     setContent {
-      MiracleScrollTheme(dynamicColor = false) { CaptureHome() }
+      MiracleScrollTheme(dynamicColor = false) { NoticeHost(notices) { CaptureHome() } }
     }
   }
 
@@ -200,7 +202,7 @@ class MainActivity : ComponentActivity() {
       startActivity(settings.putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
     } catch (e: RuntimeException) {
       if (e !is ActivityNotFoundException && e !is SecurityException) throw e
-      Toast.makeText(this, R.string.home_settings_unavailable, Toast.LENGTH_LONG).show()
+      notices.show(R.string.home_settings_unavailable)
     }
   }
 
@@ -354,7 +356,7 @@ class MainActivity : ComponentActivity() {
         ContextCompat.startForegroundService(this, Intent(this, ScreenshotForegroundService::class.java))
       } catch (e: RuntimeException) {
         Log.w("MainActivity", "Capture notification unavailable", e)
-        Toast.makeText(this, R.string.home_notification_failed, Toast.LENGTH_LONG).show()
+        notices.show(R.string.home_notification_failed)
       }
     }
   }

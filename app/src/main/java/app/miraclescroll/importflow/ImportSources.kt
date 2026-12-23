@@ -11,6 +11,9 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Process
 import java.util.concurrent.FutureTask
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -69,7 +72,11 @@ private fun Context.checkSource(uri: Uri, recording: Boolean) {
 @OptIn(ExperimentalCoroutinesApi::class)
 private val sourceReads = Dispatchers.IO.limitedParallelism(4).asExecutor()
 
-private suspend fun <T> readSource(read: (CancellationSignal) -> T): T =
+// If a provider ignores cancellation, its native call still owns this worker.
+// No queue: drop speculative frames while it is busy, including after a resume.
+private val posterReads = ThreadPoolExecutor(0, 1, 15L, TimeUnit.SECONDS, SynchronousQueue())
+
+internal suspend fun <T> readSource(speculative: Boolean = false, read: (CancellationSignal) -> T): T =
   suspendCancellableCoroutine { continuation ->
     val waiter = AtomicReference(continuation)
     val signal = CancellationSignal()
@@ -90,7 +97,7 @@ private suspend fun <T> readSource(read: (CancellationSignal) -> T): T =
         }
       }
     }
-    sourceReads.execute(task)
+    if (speculative) posterReads.execute(task) else sourceReads.execute(task)
   }
 
 private inline fun <T> Context.readAsset(
@@ -103,7 +110,9 @@ private inline fun <T> Context.readAsset(
   }
 }
 
-internal suspend fun Context.inspectSource(uri: Uri, recording: Boolean, access: ImportAccess): ImportSource =
+internal suspend fun Context.inspectSource(
+  uri: Uri, recording: Boolean, access: ImportAccess, preview: Boolean = false
+): ImportSource =
   readSource { signal ->
     checkSource(uri, recording)
     readAsset(uri, signal) { file ->
@@ -115,16 +124,19 @@ internal suspend fun Context.inspectSource(uri: Uri, recording: Boolean, access:
         ImportSource(uri, duration, frame(0))
       } else {
         // Decode the descriptor we just opened; using the URI here would reopen it without the signal.
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource { file }) { decoder, info, _ ->
+        // Reuse the validation read for at most three panels. Never reopen a provider during export.
+        val sample = ImageDecoder.decodeBitmap(ImageDecoder.createSource { file }) { decoder, info, _ ->
           signal.throwIfCanceled()
           require(!info.isAnimated && info.size.width.toLong() * info.size.height <= 48_000_000L)
           access.screenshot(info.size.height)
           val longestSide = maxOf(info.size.width, info.size.height)
           decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
           decoder.setOnPartialImageListener { false }
-          decoder.setTargetSampleSize((longestSide / 96).coerceAtLeast(1))
-        }.recycle()
-        ImportSource(uri, taken = ScreenshotDates.read(this@inspectSource, uri, signal))
+          if (preview) decoder.setTargetSampleSize((longestSide + 359) / 360)
+          else decoder.setTargetSampleSize((longestSide / 96).coerceAtLeast(1))
+        }
+        if (!preview) sample.recycle()
+        ImportSource(uri, poster = sample.takeIf { preview }, taken = ScreenshotDates.read(this@inspectSource, uri, signal))
       }
     }
   }
@@ -140,9 +152,10 @@ internal suspend fun Context.verifyAccess(sources: List<ImportSource>, recording
   }
 }
 
-internal suspend fun Context.previewFrame(uri: Uri, positionMs: Long): Bitmap =
-  readSource { signal ->
-    readAsset(uri, signal) { file -> file.withRecording(signal) { frame(positionMs) } }
+internal suspend fun Context.previewFrame(uri: Uri, positionMs: Long, speculative: Boolean = false): Bitmap =
+  readSource(speculative) { signal ->
+    val edge = if (speculative) 360 else 720
+    readAsset(uri, signal) { file -> file.withRecording(signal) { frame(positionMs, edge) } }
   }
 
 private inline fun <T> AssetFileDescriptor.withRecording(
@@ -159,5 +172,5 @@ private inline fun <T> AssetFileDescriptor.withRecording(
   }
 }
 
-private fun MediaMetadataRetriever.frame(positionMs: Long): Bitmap =
-  requireNotNull(getScaledFrameAtTime(positionMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST, 720, 720))
+private fun MediaMetadataRetriever.frame(positionMs: Long, edge: Int = 720): Bitmap =
+  requireNotNull(getScaledFrameAtTime(positionMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST, edge, edge))

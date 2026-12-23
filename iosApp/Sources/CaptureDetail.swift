@@ -15,7 +15,7 @@ struct CaptureDetail: View {
     @State private var premium = false
     @State private var editorPremium = false
     @State private var working = false
-    @State private var saved = false
+    @State private var saved: SaveConfirmation?
     @State private var confirming = false
     @State private var issue: String?
 
@@ -36,10 +36,19 @@ struct CaptureDetail: View {
         .navigationTitle(item.label).navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(working)
         .toolbar {
+            if let dimensions {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text(item.label).font(.headline)
+                        Text(dimensions).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .accessibilityElement(children: .combine)
+                }
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 if image != nil { Button("Edit") { editing = true } }
                 Menu {
-                    Button("Save to Photos", systemImage: "square.and.arrow.down", action: export)
                     if image != nil {
                         Button("Make Scrolling Video", systemImage: "film") {
                             if store.access.canExportVideo { makingVideo = true }
@@ -48,12 +57,25 @@ struct CaptureDetail: View {
                     }
                     Button("Delete", systemImage: "trash", role: .destructive) { confirming = true }
                 } label: { Label("More", systemImage: "ellipsis.circle") }
+            }
+            ToolbarItemGroup(placement: .bottomBar) {
+                Button(action: export) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "square.and.arrow.down")
+                            Text("Save to Photos").font(.subheadline.weight(.semibold))
+                        }.fixedSize()
+                        Image(systemName: "square.and.arrow.down")
+                    }
+                }
+                .accessibilityLabel("Save to Photos")
+                Spacer()
                 ShareLink(item: item.url)
             }
         }
         .disabled(working)
         .overlay {
-            if working { ProgressView("Saving…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) }
+            if working { ProgressView("Saving…").padding(24).scrollGlass(in: RoundedRectangle(cornerRadius: 24)) }
         }
         .confirmationDialog("Delete from your library?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -98,15 +120,23 @@ struct CaptureDetail: View {
                 issue = LibraryIssue.changed.localizedDescription
             }
         }
-        .alert("Saved to Photos", isPresented: $saved) { Button("Done") {} }
+        .saveFeedback($saved)
         .alert("Couldn’t finish", isPresented: .exists($issue)) { Button("OK") {} } message: { Text(issue ?? "") }
     }
 
+    private var dimensions: String? {
+        if let image { return "\(image.width) × \(image.height) px" }
+        if let document { return "\(document.width) × \(document.height) px" }
+        return nil
+    }
+
     private func export() {
+        guard !working else { return }
+        saved = nil
         working = true
         Task {
             defer { working = false }
-            do { try await LocalLibrary.export(item); saved = true }
+            do { try await LocalLibrary.export(item); saved = SaveConfirmation("Saved to Photos") }
             catch { issue = error.localizedDescription }
         }
     }

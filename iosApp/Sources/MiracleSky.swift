@@ -55,3 +55,78 @@ struct MiraclePress: ButtonStyle {
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
     }
 }
+
+extension View {
+    @ViewBuilder
+    func scrollGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+        }
+    }
+
+    @ViewBuilder
+    func scrollAction(prominent: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            if prominent { buttonStyle(.glassProminent) } else { buttonStyle(.glass) }
+        } else {
+            if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
+        }
+    }
+
+    func saveFeedback(_ confirmation: Binding<SaveConfirmation?>) -> some View {
+        modifier(SaveFeedback(confirmation: confirmation))
+    }
+}
+
+struct SaveConfirmation: Identifiable {
+    let id = UUID()
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+private struct SaveFeedback: ViewModifier {
+    @Binding var confirmation: SaveConfirmation?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.dynamicTypeSize) private var type
+
+    @State private var checkID: UUID?
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            if let notice = confirmation {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
+                        .symbolEffect(.bounce, options: .nonRepeating, value: reduced ? nil : checkID)
+                        .accessibilityHidden(true)
+                    Text(notice.message).font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 12).padding(.horizontal, 18)
+                .scrollGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .padding(.horizontal, 14).padding(.top, 10)
+                .allowsHitTesting(false)
+                .id(notice.id)
+                .transition(reduced ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .onDisappear {
+                    if confirmation?.id == notice.id { confirmation = nil }
+                }
+                .task(id: notice.id) {
+                    guard !Task.isCancelled, confirmation?.id == notice.id else { return }
+                    checkID = notice.id
+                    AccessibilityNotification.Announcement(notice.message).post()
+                    do {
+                        try await Task.sleep(for: .seconds(voiceOver || type.isAccessibilitySize ? 5 : 2.3))
+                        if confirmation?.id == notice.id { confirmation = nil }
+                    } catch { /* A newer confirmation replaced this one. */ }
+                }
+            }
+        }
+        .animation(reduced ? .easeOut(duration: 0.15) : .spring(duration: 0.4, bounce: 0.17), value: confirmation?.id)
+        .sensoryFeedback(.impact(weight: .light), trigger: confirmation?.id) { _, id in id != nil }
+    }
+}

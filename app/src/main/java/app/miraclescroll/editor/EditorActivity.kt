@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import app.miraclescroll.ui.theme.notice
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
@@ -227,7 +228,7 @@ class EditorActivity : ComponentActivity() {
     if (state.canDiscard) {
       showDiscardDialog()
     } else if (state is CropEditorSession.State.Editing && state.exporting) {
-      toast(getString(R.string.crop_exporting))
+      findViewById<View>(R.id.cropRoot).notice(getString(R.string.crop_exporting)).show()
     }
   }
 
@@ -348,7 +349,7 @@ class EditorActivity : ComponentActivity() {
           }
           FinalImageExporter.Result.Shared -> finish()
           is FinalImageExporter.Result.Error -> {
-            toast(result.message)
+            findViewById<View>(R.id.cropRoot).notice(result.message).show()
             session.dismissError()
           }
           null -> Unit

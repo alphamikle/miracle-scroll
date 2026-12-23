@@ -88,7 +88,7 @@ struct ConversionScene: View {
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Button(finished ? "Open" : "Cancel", action: finished ? open : cancel)
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .scrollAction().buttonBorderShape(.capsule).environment(\.colorScheme, .dark)
                     .tint(.white).frame(minHeight: 44)
             }.padding(.horizontal, 22).padding(.top, 14)
             if vertical == .compact {

@@ -77,8 +77,7 @@ struct VideoStudio: View {
             }
             .safeAreaInset(edge: .bottom) {
                 actions(plan)
-                    .padding()
-                    .background(.bar)
+                    .padding(.horizontal, 18).padding(.vertical, 8)
             }
             .sheet(item: $movie) { item in
                 MovieShareSheet(movie: item)
@@ -104,7 +103,7 @@ struct VideoStudio: View {
                     Text(progress, format: .percent.precision(.fractionLength(0)))
                 }
                 Button("Stop", role: .cancel) { exportTask?.cancel() }
-            }
+            }.padding().scrollGlass(in: RoundedRectangle(cornerRadius: 24))
         } else {
             HStack {
                 Button {
@@ -113,7 +112,7 @@ struct VideoStudio: View {
                     Label("Save Video", systemImage: "square.and.arrow.down")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .scrollAction(prominent: true)
 
                 Button {
                     export(plan, sharing: true)
@@ -121,7 +120,7 @@ struct VideoStudio: View {
                     Label("Share Video", systemImage: "square.and.arrow.up")
                         .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.bordered)
+                .scrollAction()
             }
             .controlSize(.large)
         }

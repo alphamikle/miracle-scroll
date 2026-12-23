@@ -34,30 +34,9 @@ struct LibraryHeader: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 22)
-            .padding(.bottom, compact ? 28 : 82)
+            .padding(.bottom, compact ? 28 : 102)
             .padding(.top, compact ? 0 : 8)
-            .background {
-                GeometryReader { box in
-                    let height = box.size.height + 210
-                    ZStack {
-                        Night.sky
-                        Image("Alpine")
-                            .resizable().scaledToFill()
-                            .frame(width: box.size.width, height: height - 109, alignment: .trailing)
-                            .clipped()
-                            .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
-                                                        .init(color: .white, location: 0.15)],
-                                                 startPoint: .top, endPoint: .bottom))
-                            .offset(y: 54.5)
-                        LinearGradient(colors: [Night.sky.opacity(0.55), Night.sky.opacity(0.2), .clear],
-                                       startPoint: .leading, endPoint: .trailing)
-                        Starfield(animate: animate).padding(.bottom, height * 0.45)
-                    }
-                    .frame(width: box.size.width, height: height)
-                    .clipped()
-                    .offset(y: -148)
-                }
-            }
+            .zIndex(1)
 
             let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 14))
             layout {
@@ -65,6 +44,30 @@ struct LibraryHeader: View {
                 source(video: true)
             }
             .padding(.horizontal, 18)
+            .padding(.bottom, 20)
+            .environment(\.colorScheme, .dark)
+            .background {
+                GeometryReader { box in
+                    let height = box.size.height + 310
+                    ZStack {
+                        Night.sky
+                        Image("Alpine")
+                            .resizable().scaledToFill()
+                            .frame(width: box.size.width, height: height, alignment: .trailing)
+                            .clipped()
+                        LinearGradient(stops: [
+                            .init(color: Night.sky.opacity(0.86), location: 0),
+                            .init(color: Night.sky.opacity(0.35), location: 0.38),
+                            .init(color: Night.sky.opacity(0.05), location: 0.58),
+                            .init(color: Night.sky.opacity(0.55), location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                        Starfield(animate: animate).padding(.bottom, height * 0.52)
+                    }
+                    .frame(width: box.size.width, height: height)
+                    .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 32, bottomTrailingRadius: 32))
+                    .offset(y: -310)
+                }.allowsHitTesting(false)
+            }
             Button(action: capture) {
                 HStack(spacing: 10) {
                     Label("Capture Scroll", systemImage: "record.circle")
@@ -95,21 +98,21 @@ struct LibraryHeader: View {
                         .padding(.leading, 6)
                     Spacer(minLength: 2)
                     Image(systemName: "arrow.up.right")
-                        .font(.subheadline.bold()).foregroundStyle(.secondary)
+                        .font(.subheadline.bold()).foregroundStyle(.white.opacity(0.8))
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(video ? "Recording" : "Screenshots")
                         .font(.headline).minimumScaleFactor(0.78)
                     Text(video ? "Import video" : "Join images")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.85))
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
-            .contentShape(RoundedRectangle(cornerRadius: 22))
-            .shadow(color: Night.sky.opacity(0.085), radius: 13, y: 5)
+            .foregroundStyle(.white)
+            .scrollGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
+            .contentShape(RoundedRectangle(cornerRadius: 26))
         }
         .buttonStyle(MiraclePress())
         .accessibilityLabel(video ? "Use a Recording" : "Join Screenshots")
@@ -163,8 +166,8 @@ struct EmptyLibrary: View {
                 Glint().fill(.tint).frame(width: 8, height: 9).offset(x: -32, y: 12)
             }
             .frame(height: 68).accessibilityHidden(true)
-            Text("Your library is empty").font(.headline)
-            Text("Choose screenshots or a recording above to create your first long screenshot.")
+            Text("No screenshots yet").font(.headline)
+            Text("Join overlapping screenshots or import a screen recording to get started.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .frame(maxWidth: 284)
         }.multilineTextAlignment(.center)
