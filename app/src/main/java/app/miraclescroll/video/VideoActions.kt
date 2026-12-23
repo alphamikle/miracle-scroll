@@ -14,6 +14,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
 import app.miraclescroll.R
+import app.miraclescroll.ui.theme.notice
 import app.miraclescroll.licensing.AccessPolicy
 import app.miraclescroll.billing.PremiumManager
 import app.miraclescroll.gallery.GalleryStore
@@ -61,7 +62,7 @@ internal object VideoActions {
       if (userTap) visible.performClick()
       return false
     }
-    val bar = Snackbar.make(parent, R.string.video_premium_message, 3500).setTextMaxLines(4)
+    val bar = parent.notice(host.getText(R.string.video_premium_message), 3500)
     val observer = object : DefaultLifecycleObserver {
       override fun onPause(owner: LifecycleOwner) = bar.dismiss()
     }

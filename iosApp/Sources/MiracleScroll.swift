@@ -72,11 +72,12 @@ private struct LibraryView: View {
                                     VStack(alignment: .leading, spacing: 7) {
                                         Thumbnail(file: item.url)
                                             .aspectRatio(0.84, contentMode: .fit)
-                                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                            .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+                                            .overlay { RoundedRectangle(cornerRadius: 21).strokeBorder(.primary.opacity(0.09)) }
                                             .overlay(alignment: .bottomTrailing) {
                                                 if item.isVideo {
                                                     Image(systemName: "play.fill").padding(10)
-                                                        .background(.regularMaterial, in: Circle()).padding(8)
+                                                        .scrollGlass(in: Circle()).padding(8)
                                                 }
                                             }
                                         Text(item.date.formatted(date: .abbreviated, time: .shortened))
@@ -194,6 +195,7 @@ private struct AppSettings: View {
     @EnvironmentObject var store: PremiumStore
     @Environment(\.dismiss) private var dismiss
     @State private var premium = false
+    @State private var saved: SaveConfirmation?
     var body: some View {
         NavigationStack {
             Form {
@@ -202,7 +204,9 @@ private struct AppSettings: View {
                         Label(store.isPremium ? "Lifetime Premium" : "Unlock Premium", systemImage: "sparkles")
                     }
                     if store.access.canCustomizeWatermark {
-                        NavigationLink { WatermarkSettings() } label: { Label("Watermark", systemImage: "signature") }
+                        NavigationLink {
+                            WatermarkSettings { saved = SaveConfirmation("Watermark saved") }
+                        } label: { Label("Watermark", systemImage: "signature") }
                     } else {
                         Button { premium = true } label: {
                             HStack { Label("Watermark", systemImage: "signature"); Spacer(); Image(systemName: "lock") }
@@ -221,8 +225,9 @@ private struct AppSettings: View {
                     Text("Images, video and text are processed on your iPhone. You decide which files to save to Photos or share.")
                 }
             }
-            .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .saveFeedback($saved)
+            .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
+            .toolbar { Button("Done") { dismiss() }.scrollAction(prominent: true) }
             .sheet(isPresented: $premium) { PremiumSheet() }
         }
     }

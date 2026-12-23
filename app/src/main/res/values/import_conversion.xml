@@ -1,0 +1,11 @@
+<resources>
+    <string name="conversion_recording">Screen recording</string>
+    <string name="conversion_following">Following the scroll</string>
+    <string name="conversion_finding">Finding overlaps</string>
+    <string name="conversion_matching">Matching edges</string>
+    <string name="conversion_joining">Joining the pieces</string>
+    <string name="conversion_finishing">Finishing touches</string>
+    <string name="conversion_saved">Saved to gallery</string>
+    <string name="conversion_dimensions">%1$d × %2$d px</string>
+    <string name="conversion_percent">%1$d%%</string>
+</resources>

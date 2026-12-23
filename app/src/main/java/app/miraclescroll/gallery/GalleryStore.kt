@@ -1,6 +1,7 @@
 package app.miraclescroll.gallery
 
 import android.app.Application
+import app.miraclescroll.ui.theme.NoticeState
 import android.content.ContentUris
 import android.content.Context
 import android.database.ContentObserver
@@ -106,6 +107,7 @@ internal class GalleryStore(context: Context) {
 }
 
 internal class GalleryModel(app: Application) : AndroidViewModel(app) {
+  val notices = NoticeState()
   private val store = GalleryStore(app)
   private val preferences = app.getSharedPreferences("miracle_gallery", Context.MODE_PRIVATE)
   private val refresh = MutableStateFlow(0)
@@ -148,8 +150,7 @@ internal class GalleryModel(app: Application) : AndroidViewModel(app) {
         }
         saveStars(stars.value - removed)
         if (removed.size != selection.size) {
-          android.widget.Toast.makeText(getApplication(), app.miraclescroll.R.string.gallery_delete_error,
-            android.widget.Toast.LENGTH_LONG).show()
+          notices.show(app.miraclescroll.R.string.gallery_delete_error)
         }
       } finally {
         deleting.value = false

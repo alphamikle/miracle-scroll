@@ -27,15 +27,31 @@ struct PremiumSheet: View {
                     VStack(spacing: 6) {
                         Image(systemName: store.isPremium ? "checkmark.seal.fill" : "infinity")
                             .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(Night.mint)
+                            .frame(width: 74, height: 74)
+                            .scrollGlass(in: Circle())
+                            .padding(.bottom, 8)
                             .accessibilityHidden(true)
                         Text("Lifetime access")
                             .font(.largeTitle.bold())
                             .accessibilityAddTraits(.isHeader)
                         Text(store.isPremium ? "Your Premium access is active." : "One purchase. No subscription.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.9))
                     }
                     .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 30).padding(.horizontal, 12)
+                    .environment(\.colorScheme, .dark)
+                    .background {
+                        ZStack {
+                            Image("Alpine").resizable().scaledToFill()
+                            LinearGradient(colors: [Night.sky.opacity(0.24), Night.sky.opacity(0.88)],
+                                           startPoint: .top, endPoint: .bottom)
+                            Starfield(animate: false)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 18) {
                         Label("Remove free import limits", systemImage: "rectangle.stack")
@@ -45,6 +61,7 @@ struct PremiumSheet: View {
                         Label("Export scrolling videos", systemImage: "film")
                     }
                     .font(.headline)
+                    .labelStyle(FeatureLabel())
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)
                     .background(.background, in: RoundedRectangle(cornerRadius: 18))
@@ -107,7 +124,7 @@ struct PremiumSheet: View {
                 ProgressView(store.activity == .restoring ? "Restoring purchases…" : "Completing purchase…")
             } else if store.notice == .pending {
                 Button("Close") { dismiss() }
-                    .buttonStyle(.bordered)
+                    .scrollAction()
             } else if preparing || store.isLoadingPrice {
                 ProgressView("Loading price…")
             } else if let price = store.displayPrice {
@@ -119,19 +136,28 @@ struct PremiumSheet: View {
                         .frame(maxWidth: .infinity)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.borderedProminent)
+                .scrollAction(prominent: true)
                 .controlSize(.large)
             } else {
                 Text("The App Store price is unavailable.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Button("Retry") { Task { await store.loadPrice() } }
-                    .buttonStyle(.bordered)
+                    .scrollAction()
             }
             Button("Restore Purchases") { Task { await store.restore() } }
                 .disabled(store.activity != .idle)
         }
         .multilineTextAlignment(.center)
+    }
+}
+
+private struct FeatureLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 14) {
+            configuration.icon.foregroundStyle(.tint).frame(width: 24)
+            configuration.title
+        }
     }
 }
 

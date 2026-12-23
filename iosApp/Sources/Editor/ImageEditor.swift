@@ -34,10 +34,9 @@ struct ImageEditor: View {
                         if operation != nil {
                             ProgressView(activity)
                                 .padding()
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                                .scrollGlass(in: RoundedRectangle(cornerRadius: 24))
                         }
                     }
-                Divider()
                 if let area = session.textArea {
                     areaControls(area)
                         .disabled(session.dragging)
@@ -130,7 +129,8 @@ struct ImageEditor: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 6)
-        .background(.bar)
+        .scrollGlass(in: RoundedRectangle(cornerRadius: 26))
+        .padding(8)
     }
 
     private func propose(_ point: CGPoint) {

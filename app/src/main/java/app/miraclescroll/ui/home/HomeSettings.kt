@@ -17,7 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
+import app.miraclescroll.ui.theme.LocalNotices
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrandingWatermark
 import androidx.compose.material.icons.outlined.Lock
@@ -149,6 +149,7 @@ internal fun HomeSettings(premium: Boolean, refresh: Int, onPremium: () -> Unit)
 
 @Composable
 private fun AboutSettings() {
+  val notices = LocalNotices.current
   val context = LocalContext.current
 
   fun openPage(url: String) {
@@ -156,9 +157,9 @@ private fun AboutSettings() {
     try {
       context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
-      Toast.makeText(context, R.string.home_link_unavailable, Toast.LENGTH_LONG).show()
+      notices.show(R.string.home_link_unavailable)
     } catch (_: SecurityException) {
-      Toast.makeText(context, R.string.home_link_unavailable, Toast.LENGTH_LONG).show()
+      notices.show(R.string.home_link_unavailable)
     }
   }
 

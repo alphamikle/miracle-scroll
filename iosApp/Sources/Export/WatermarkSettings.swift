@@ -2,6 +2,7 @@ import PhotosUI
 import SwiftUI
 
 struct WatermarkSettings: View {
+    var onSaved: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var profile = WatermarkProfile()
     @State private var loaded = false
@@ -51,6 +52,7 @@ struct WatermarkSettings: View {
                     Button("Save") {
                         do {
                             try profile.save()
+                            onSaved()
                             dismiss()
                         } catch {
                             errorMessage = error.localizedDescription

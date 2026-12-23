@@ -23,12 +23,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.*
+import app.miraclescroll.ui.theme.NoticeHost
+import app.miraclescroll.ui.theme.NoticeState
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.miraclescroll.MainActivity
@@ -68,20 +68,22 @@ class GalleryActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       MiracleScrollTheme(dynamicColor = false) {
-        GlassBackdrop {
-          // A CLEAR_TOP result may replace a deep-linked viewer or a
-          // filtered/selected grid in this very activity.
-          key(request) {
-            val picking = intent.action == PICK
-            val published = intent.action == PUBLISHED
-            GalleryScreen(gallery,
-              initial = intent.data.takeUnless { published || picking },
-              publication = intent.data.takeIf { published },
-              pick = if (!picking) null else { uri ->
-                setResult(RESULT_OK, Intent().setData(uri))
-                finish()
-              },
-              finish = ::finish)
+        NoticeHost(gallery.notices) {
+          GlassBackdrop {
+            // A CLEAR_TOP result may replace a deep-linked viewer or a
+            // filtered/selected grid in this very activity.
+            key(request) {
+              val picking = intent.action == PICK
+              val published = intent.action == PUBLISHED
+              GalleryScreen(gallery,
+                initial = intent.data.takeUnless { published || picking },
+                publication = intent.data.takeIf { published },
+                pick = if (!picking) null else { uri ->
+                  setResult(RESULT_OK, Intent().setData(uri))
+                  finish()
+                },
+                finish = ::finish)
+            }
           }
         }
       }
@@ -161,7 +163,7 @@ private fun GalleryScreen(
   }
   // A deleted/replaced result must not re-arm the notice or the retry loop.
   val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
-    6500L, containsText = true, containsControls = true) ?: 6500L
+    6500L, containsIcons = true, containsText = true, containsControls = true) ?: 6500L
   LaunchedEffect(published?.key, result?.isSuccess, timeout) {
     if (published != null) {
       if (shownKey == null) {
@@ -233,13 +235,13 @@ private fun GalleryScreen(
         consumed = true
         if (pick != null) {
           if (item.supportsTools) pick(item.uri)
-          else Toast.makeText(context, R.string.video_image_error, Toast.LENGTH_SHORT).show()
+          else model.notices.show(R.string.video_image_error)
         } else if (selectionMode || held) {
           selectionMode = true
           selection = ArrayList(if (item.key in chosen) chosen - item.key else chosen + item.key)
         } else current = item.uri
       },
-      onShare = { share(context, selected) },
+      onShare = { share(context, selected, model.notices) },
       onDelete = { pending = selected },
       onRetry = ::retry,
       counts = counts, showFresh = active == null,
@@ -251,13 +253,12 @@ private fun GalleryScreen(
       })
     )
   }
-  if (waiting && timedOut && result?.isSuccess == true) {
-    PublicationNotice(R.string.gallery_publication_missing,
-      R.string.gallery_close, { consumed = true }, R.string.gallery_retry, ::retry)
-  } else if (published != null) {
-    PublicationNotice(if (published.video) R.string.gallery_video_saved else R.string.gallery_image_saved,
-      R.string.gallery_share, { consumed = true; share(context, listOf(published)) },
-      R.string.gallery_open, { consumed = true; current = published.uri })
+  if (published != null || (waiting && timedOut && result?.isSuccess == true)) {
+    PublicationNotice(published,
+      onDismiss = { consumed = true },
+      onShare = { consumed = true; share(context, listOf(it), model.notices) },
+      onOpen = { consumed = true; current = it.uri },
+      onRetry = ::retry)
   }
   // Retain the last viewer snapshot while its exit animation finishes.
   var lastViewer by remember { mutableStateOf<Pair<List<GalleryItem>, Uri>?>(null) }
@@ -279,7 +280,7 @@ private fun GalleryScreen(
         },
         onInfo = { info = true },
         onDelete = { pending = listOf(it) },
-        onShare = { share(context, listOf(it)) }
+        onShare = { share(context, listOf(it), model.notices) }
       )
     }
   }
@@ -310,31 +311,6 @@ private fun GalleryScreen(
   }
 }
 
-@Composable
-private fun PublicationNotice(
-  message: Int, firstLabel: Int, firstAction: () -> Unit, secondLabel: Int, secondAction: () -> Unit
-) {
-  Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),
-    contentAlignment = Alignment.BottomCenter) {
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.inverseSurface,
-      contentColor = MaterialTheme.colorScheme.inverseOnSurface, shadowElevation = 6.dp,
-      modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
-      Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text(stringResource(message), style = MaterialTheme.typography.titleMedium)
-        val colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-          TextButton(onClick = firstAction, colors = colors, modifier = Modifier.weight(1f, fill = false)) {
-            Text(stringResource(firstLabel))
-          }
-          TextButton(onClick = secondAction, colors = colors, modifier = Modifier.weight(1f, fill = false)) {
-            Text(stringResource(secondLabel))
-          }
-        }
-      }
-    }
-  }
-}
-
 internal fun shareIntent(items: List<GalleryItem>): Intent {
   val first = items.first()
   val intent = if (items.size == 1) {
@@ -349,14 +325,14 @@ internal fun shareIntent(items: List<GalleryItem>): Intent {
   return intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
-private fun share(context: Context, items: List<GalleryItem>) {
+private fun share(context: Context, items: List<GalleryItem>, notices: NoticeState) {
   if (items.isEmpty()) return
   try {
     val image = items.singleOrNull()?.takeUnless { it.video }
     if (image?.supportsTools == true) VideoActions.share(context, image.uri)
     else context.startActivity(Intent.createChooser(shareIntent(items), null))
   } catch (_: RuntimeException) {
-    Toast.makeText(context, R.string.gallery_share_error, Toast.LENGTH_SHORT).show()
+    notices.show(R.string.gallery_share_error)
   }
 }
 
