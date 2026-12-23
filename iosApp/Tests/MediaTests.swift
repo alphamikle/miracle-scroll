@@ -325,6 +325,41 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(image.height, 1012)
     }
 
+    @MainActor
+    func testCapturedMovieTrimsTransitionsBeforeStitchingAndChecksSelectedDuration() async throws {
+        let scroll = [0, 120, 240, 360]
+        let file = try await movie([800, 800] + scroll + [900, 900, 900, 900, 900, 900], rotated: false)
+        let referenceFile = try await movie(scroll, rotated: false)
+        let reference = try await MediaEngine.recording(referenceFile, access: free, display: display) { _ in }
+        let inbox = folder.appendingPathComponent("Inbox", isDirectory: true)
+        let capture = ScreenCaptureLifecycle(root: { inbox })
+        let id = try XCTUnwrap(capture.begin())
+        let destination = try XCTUnwrap(capture.selectDisplay(for: id))
+        try FileManager.default.copyItem(at: file, to: destination)
+        capture.didStartRecording(id)
+        capture.complete(id)
+        let ready = try XCTUnwrap(Inbox.nextCapture(in: inbox)).appendingPathComponent(destination.lastPathComponent)
+
+        let range = CMTimeRange(start: CMTime(value: 1, timescale: 1), duration: CMTime(value: 2, timescale: 1))
+        let result = try await MediaEngine.recording(ready, access: free, display: display, timeRange: range) { _ in }
+        XCTAssertEqual(result.height, 872)
+        let observed = try pixels(result)
+        let expected = try pixels(reference)
+        XCTAssertEqual(observed.count, expected.count)
+        // The same frames are encoded in two different H.264 sequences.
+        let colorDifference = zip(observed, expected).reduce(0) { sum, pair in
+            sum + [0, 8, 16].reduce(0) { partial, shift in
+                partial + abs(Int((pair.0 >> shift) & 255) - Int((pair.1 >> shift) & 255))
+            }
+        }
+        XCTAssertLessThan(Double(colorDifference) / Double(expected.count * 3), 4)
+        let overLimit = CMTimeRange(start: .zero, duration: CMTime(value: 11, timescale: 2))
+        do {
+            _ = try await MediaEngine.recording(ready, access: free, display: display, timeRange: overLimit) { _ in }
+            XCTFail("A selected range above five seconds must still require Premium")
+        } catch ImportIssue.duration {}
+    }
+
     // Each row has a stable, nonrepeating pattern and fixed chrome at both ends.
     private func color(_ x: Int, _ y: Int, _ top: Int, paper: Bool = false) -> UInt32 {
         if y < 68 { return x < 128 ? 0xff286498 : 0xffa53640 }
@@ -426,8 +461,9 @@ final class MediaTests: XCTestCase {
 // recording imports feed the same raw rows directly to the streaming writer.
 private extension MediaEngine {
     static func recording(_ file: URL, access: AccessPolicy, display: CGSize,
+                          timeRange: CMTimeRange? = nil,
                           progress: @escaping (Double) -> Void) async throws -> CGImage {
-        try await renderRecording(file, access: access, progress: progress) { raw, width, height in
+        try await renderRecording(file, access: access, timeRange: timeRange, progress: progress) { raw, width, height in
             guard width * height < 2_000_000 else { throw ImportIssue.tooLarge }
             let bitmap = try MediaCanvas.bitmap(width: width, height: height)
             let data = try Data(contentsOf: raw)

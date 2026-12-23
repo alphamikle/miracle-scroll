@@ -30,6 +30,7 @@ struct Batch: Identifiable {
     let id = UUID()
     let folder: URL?
     let video: Bool
+    var liveCapture = false
 }
 
 private struct LibraryView: View {
@@ -42,15 +43,16 @@ private struct LibraryView: View {
     @State private var inbox = InboxQueue()
     @State private var compactTitle = false
     @State private var showSettings = false
+    @State private var showCapture = false
     @State private var error: String?
     @State private var pendingDelete: Capture?
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                LibraryHeader(animate: path.isEmpty && batch == nil && !showSettings) { video in
+                LibraryHeader(animate: path.isEmpty && batch == nil && !showSettings && !showCapture, choose: { video in
                     batch = Batch(folder: nil, video: video)
-                }
+                }, capture: { showCapture = true })
                 .onGeometryChange(for: Bool.self) { geometry in
                     geometry.frame(in: .named("libraryScroll")).minY < -72
                 } action: { compactTitle = $0 }
@@ -123,6 +125,7 @@ private struct LibraryView: View {
                 })
             }
             .sheet(isPresented: $showSettings, onDismiss: receive) { AppSettings() }
+            .sheet(isPresented: $showCapture, onDismiss: receive) { ScrollCapture() }
             .sheet(item: $batch, onDismiss: {
                 inbox.finish()
                 receive()
@@ -146,6 +149,13 @@ private struct LibraryView: View {
                 }
             }
             .onChange(of: path) { _, _ in receive() }
+            .task(id: showCapture && phase == .active) {
+                guard showCapture, phase == .active else { return }
+                while showCapture && !Task.isCancelled {
+                    receive()
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+            }
         }
     }
 
@@ -163,10 +173,14 @@ private struct LibraryView: View {
     }
 
     private func receive() {
+        if showCapture {
+            if Inbox.nextCapture() != nil { showCapture = false }
+            return
+        }
         guard batch == nil, !showSettings, path.isEmpty, let folder = inbox.claim(),
               let first = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first else { return }
         let movie = UTType(filenameExtension: first.pathExtension)?.conforms(to: .movie) == true
-        batch = Batch(folder: folder, video: movie)
+        batch = Batch(folder: folder, video: movie, liveCapture: Inbox.isCapture(first))
     }
 }
 

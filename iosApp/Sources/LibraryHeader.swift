@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryHeader: View {
     let animate: Bool
     let choose: (Bool) -> Void
+    let capture: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -64,6 +65,24 @@ struct LibraryHeader: View {
                 source(video: true)
             }
             .padding(.horizontal, 18)
+            Button(action: capture) {
+                HStack(spacing: 10) {
+                    Label("Capture Scroll", systemImage: "record.circle")
+                        .font(.headline)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.primary)
+                .padding(16)
+                .frame(minHeight: 48)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+            }
+            .buttonStyle(MiraclePress())
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
         }
         .onAppear { appeared = true }
     }

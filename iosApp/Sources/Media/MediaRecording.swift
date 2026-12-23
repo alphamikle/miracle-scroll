@@ -7,8 +7,9 @@ struct MediaRecording {
     private let axes: MediaAxes
     private let duration: Int64
     private let access: AccessPolicy
+    private let timeRange: CMTimeRange?
 
-    init(_ file: URL, access: AccessPolicy) async throws {
+    init(_ file: URL, access: AccessPolicy, timeRange: CMTimeRange? = nil) async throws {
         guard file.isFileURL else { throw ImportIssue.unreadableVideo }
         let asset = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -16,14 +17,22 @@ struct MediaRecording {
         }
         let length = try await asset.load(.duration)
         let range = try await track.load(.timeRange)
-        try Self.checkDuration(length, access)
-        try Self.checkDuration(range.duration, access)
+        if let timeRange {
+            let selected = timeRange.intersection(range)
+            try Self.checkDuration(selected.duration, access)
+            self.timeRange = selected
+            duration = try Self.microseconds(selected.duration)
+        } else {
+            try Self.checkDuration(length, access)
+            try Self.checkDuration(range.duration, access)
+            self.timeRange = nil
+            duration = try Self.microseconds(range.duration)
+        }
         for format in try await track.load(.formatDescriptions) {
             let size = CMVideoFormatDescriptionGetDimensions(format)
             try Self.validate(width: Int(size.width), height: Int(size.height))
         }
         axes = try MediaAxes(transform: await track.load(.preferredTransform))
-        duration = try Self.microseconds(range.duration)
         self.asset = asset
         self.track = track
         self.access = access
@@ -119,6 +128,7 @@ struct MediaRecording {
                       visit: (CVPixelBuffer, Int64) throws -> ReadAction) throws {
         try Task.checkCancellation()
         let reader = try AVAssetReader(asset: asset)
+        if let timeRange { reader.timeRange = timeRange }
         let format = luma ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: format
@@ -138,13 +148,14 @@ struct MediaRecording {
                 guard let sample = output.copyNextSampleBuffer() else { return nil }
                 let pts = sample.presentationTimeStamp
                 guard pts.isNumeric else { throw ImportIssue.unreadableVideo }
+                if let timeRange, !timeRange.containsTime(pts) { return .next }
                 let start = first ?? pts
                 first = start
                 let elapsed = pts - start
                 let time = try Self.microseconds(elapsed)
                 let length = sample.duration
                 let stop = length.isNumeric && length > .zero ? try Self.microseconds(elapsed + length) : time
-                end = max(end, stop)
+                end = max(end, timeRange == nil ? stop : min(stop, duration))
                 guard access.videoDuration(microseconds: end) == nil else { throw ImportIssue.duration }
                 guard time >= last else { throw ImportIssue.unreadableVideo }
                 if time == last { return .next }

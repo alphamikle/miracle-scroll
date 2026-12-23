@@ -1,3 +1,4 @@
+import CoreMedia
 import Darwin
 import Foundation
 import ImageIO
@@ -113,19 +114,21 @@ enum MediaEngine {
     }
 
     static func stageRecording(_ file: URL, access: AccessPolicy, in directory: URL = LocalLibrary.folder,
+                               timeRange: CMTimeRange? = nil,
                                progress: @escaping (Double) -> Void) async throws -> LocalLibrary.Pending {
-        try await renderRecording(file, access: access, progress: progress) { raw, width, height in
+        try await renderRecording(file, access: access, timeRange: timeRange, progress: progress) { raw, width, height in
             try LocalLibrary.stageRecording(raw, width: width, height: height, access: access, in: directory) {
                 progress(0.85 + 0.14 * $0)
             }
         }
     }
 
-    static func renderRecording<T>(_ file: URL, access: AccessPolicy, progress: @escaping (Double) -> Void,
+    static func renderRecording<T>(_ file: URL, access: AccessPolicy, timeRange: CMTimeRange? = nil,
+                                   progress: @escaping (Double) -> Void,
                                    consume: (URL, Int, Int) throws -> T) async throws -> T {
         try Task.checkCancellation()
         do {
-            let video = try await MediaRecording(file, access: access)
+            let video = try await MediaRecording(file, access: access, timeRange: timeRange)
             return try video.render(progress: progress, consume: consume)
         } catch {
             try rethrowCancellation(error)

@@ -47,6 +47,7 @@ struct ImportReview: View {
     @State private var restricted = false
     @State private var player: AVPlayer?
     @State private var duration: Double?
+    @State private var trim: ClosedRange<Double>?
     private var display: CGSize { UIScreen.main.nativeBounds.size }
 
     // Conversion panels only need the final order, after duplicates have been removed.
@@ -54,31 +55,37 @@ struct ImportReview: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    if files.isEmpty {
-                        ContentUnavailableView(input.video ? "Choose a recording" : "Choose screenshots",
-                            systemImage: input.video ? "video" : "photo.stack",
-                            description: Text(input.video
-                                ? "Choose a recording of one page scrolling vertically."
-                                : "Choose two or more overlapping screenshots. We’ll find the order."))
-                            .frame(minHeight: 235)
-                    } else if input.video {
-                        if let player {
-                            RecordingPreview(player: player, poster: panels.first, seconds: duration)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 20) {
+                        if files.isEmpty {
+                            ContentUnavailableView(input.video ? "Choose a recording" : "Choose screenshots",
+                                systemImage: input.video ? "video" : "photo.stack",
+                                description: Text(input.video
+                                    ? "Choose a recording of one page scrolling vertically."
+                                    : "Choose two or more overlapping screenshots. We’ll find the order."))
+                                .frame(minHeight: 235)
+                        } else if input.video {
+                            if let player {
+                                RecordingPreview(player: player, poster: panels.first, seconds: duration)
+                                if let trim, let duration {
+                                    trimControls(trim, duration: duration, player: player)
+                                }
+                            }
+                        } else {
+                            ScreenshotReel(files: files, manual: manual, sortRevision: sortRevision,
+                                           sort: { run { try await sort() } },
+                                           move: move, reorder: reorder, remove: removePage,
+                                           inspect: { preview = $0 }, arranging: $arranging)
                         }
-                    } else {
-                        ScreenshotReel(files: files, manual: manual, sortRevision: sortRevision,
-                                       sort: { run { try await sort() } },
-                                       move: move, reorder: reorder, remove: removePage,
-                                       inspect: { preview = $0 }, arranging: $arranging)
+                        sourceActions
                     }
-                    sourceActions
+                    .padding(.top, 12).padding(.bottom, 18)
                 }
-                .padding(.top, 12).padding(.bottom, 18)
+                .scrollBounceBehavior(.basedOnSize)
+                footer
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .scrollBounceBehavior(.basedOnSize)
             .disabled(work != nil)
             .navigationTitle(input.video ? "Screen Recording" : "Join Screenshots")
             .navigationBarTitleDisplayMode(.inline)
@@ -86,19 +93,6 @@ struct ImportReview: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { if let work { work.cancel() } else { dismiss() } }
                         .accessibilityHidden(conversion != nil)
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let status {
-                    ProgressView(status).padding().frame(maxWidth: .infinity).background(.bar)
-                } else if !files.isEmpty {
-                    Button { run(preparing: false) { try await create() } } label: {
-                        Label("Create Screenshot", systemImage: "sparkles")
-                            .foregroundStyle(colorScheme == .dark ? Night.sky : .white)
-                            .bold().frame(maxWidth: .infinity).padding(.vertical, 2)
-                    }
-                    .disabled(work != nil || (!input.video && files.count < 2))
-                    .buttonStyle(.borderedProminent).controlSize(.large).padding().background(.bar)
                 }
             }
             .accessibilityHidden(conversion != nil)
@@ -149,7 +143,7 @@ struct ImportReview: View {
                 if let folder = input.folder {
                     run {
                         let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).sorted { $0.path < $1.path }
-                        try await accept(urls)
+                        try await accept(urls, allowTrim: input.liveCapture)
                     }
                 } else { picking = true }
             }
@@ -172,6 +166,53 @@ struct ImportReview: View {
         }
         .interactiveDismissDisabled(work != nil || conversion != nil)
         .animation(.easeOut(duration: reduced ? 0.12 : 0.24), value: conversion != nil)
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        if let status {
+            ProgressView(status).padding().frame(maxWidth: .infinity).background(.bar)
+        } else if !files.isEmpty {
+            Button { run(preparing: false) { try await create() } } label: {
+                Label("Create Screenshot", systemImage: "sparkles")
+                    .foregroundStyle(colorScheme == .dark ? Night.sky : .white)
+                    .bold().frame(maxWidth: .infinity).padding(.vertical, 2)
+            }
+            .disabled(work != nil || (!input.video && files.count < 2))
+            .buttonStyle(.borderedProminent).controlSize(.large).padding().background(.bar)
+        }
+    }
+
+    private func trimControls(_ range: ClosedRange<Double>, duration: Double, player: AVPlayer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Keep only the scroll").font(.headline)
+            Text("Trim away app switching and the stop controls.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Label("Start", systemImage: "scissors")
+            Slider(value: Binding(get: { trim?.lowerBound ?? range.lowerBound }, set: { value in
+                let end = trim?.upperBound ?? range.upperBound
+                let start = min(value, end - min(0.2, duration))
+                trim = max(0, start)...end
+                seek(player, to: max(0, start))
+            }), in: 0...duration)
+            .accessibilityLabel("Start of scroll")
+            Label("End", systemImage: "scissors")
+            Slider(value: Binding(get: { trim?.upperBound ?? range.upperBound }, set: { value in
+                let start = trim?.lowerBound ?? range.lowerBound
+                let end = max(value, start + min(0.2, duration))
+                trim = start...min(duration, end)
+                seek(player, to: min(duration, end))
+            }), in: 0...duration)
+            .accessibilityLabel("End of scroll")
+            Text("Selected \((range.upperBound - range.lowerBound).formatted(.number.precision(.fractionLength(1)))) seconds")
+                .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func seek(_ player: AVPlayer, to seconds: Double) {
+        player.pause()
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     private var sourceActions: some View {
@@ -254,7 +295,7 @@ struct ImportReview: View {
         }
     }
 
-    private func accept(_ urls: [URL]) async throws {
+    private func accept(_ urls: [URL], allowTrim: Bool = false) async throws {
         guard !Task.isCancelled else { urls.forEach(remove); return }
         if input.video {
             guard urls.count == 1, let url = urls.first else { throw LibraryIssue.missing }
@@ -262,12 +303,17 @@ struct ImportReview: View {
             files.forEach(remove)
             files = [url]
             duration = nil
+            trim = nil
             panels = []
             player = AVPlayer(url: url)
             let time = try await AVURLAsset(url: url).load(.duration).seconds
             guard time > 0, let micros = Int64(exactly: ceil(time * 1e6)) else { throw ImportIssue.unreadableVideo }
             duration = time
-            if store.access.videoDuration(microseconds: micros) != nil { throw ImportIssue.duration }
+            if allowTrim {
+                trim = 0...time
+            } else if store.access.videoDuration(microseconds: micros) != nil {
+                throw ImportIssue.duration
+            }
         } else {
             prepared = nil
             selectionCount += urls.count
@@ -304,7 +350,11 @@ struct ImportReview: View {
         }
         let pending: LocalLibrary.Pending
         if input.video, let url = files.first {
-            pending = try await MediaEngine.stageRecording(url, access: access, progress: update)
+            let range = trim.map {
+                CMTimeRange(start: CMTime(seconds: $0.lowerBound, preferredTimescale: 1_000_000),
+                            end: CMTime(seconds: $0.upperBound, preferredTimescale: 1_000_000))
+            }
+            pending = try await MediaEngine.stageRecording(url, access: access, timeRange: range, progress: update)
         } else {
             let image: CGImage
             do {

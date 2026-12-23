@@ -10,7 +10,7 @@ The default Android build is Community. The same repository also builds the Play
 
 The shared Kotlin module is in `core/src/commonMain`. It contains overlap and seam selection, sample alignment, recording reconstruction, fixed panel detection, text ink sampling and restoration, row geometry, video timing and access rules. Platform adapters own pixel storage, codecs, OCR, font rendering, purchases and the UI. Extend `AccessPolicy` when adding a paid capability. Enforce it where the operation runs as well as where the user starts it.
 
-In the free editions a session accepts five captured frames on Android, up to five screenshots per import or one recording of up to 5,000,000 microseconds. Compare each oriented source image's height in pixels to floor(3 × the display's longer dimension / 2). The limit is inclusive. Capture and automatic scrolling exist only on Android. Lifetime access also unlocks editing text, removing sections, scrolling video export and custom watermarks. Technical memory and codec constraints still apply. Community includes all features offline.
+In the free editions a session accepts five captured frames on Android, up to five screenshots per import or one recording of up to 5,000,000 microseconds. For a live iPhone capture the recording limit applies to the selected portion. Compare each oriented source image's height in pixels to floor(3 × the display's longer dimension / 2). The limit is inclusive. Automatic scrolling is available on Android. Lifetime access also unlocks editing text, removing sections, scrolling video export and custom watermarks. Technical memory and codec constraints still apply. Community includes all features offline.
 
 ## Import performance
 
@@ -49,7 +49,7 @@ The isolated Debug application ID ends in `.portcheck`. Use a clean ARM64 test p
 
 ## iPhone
 
-Open `iosApp/MiracleScroll.xcodeproj` on an Apple silicon Mac. Use the MiracleScroll scheme and iOS 17 or later. Xcode calls `build-core.sh` before Swift compilation. Set JAVA_HOME to a JDK 17 installation or make it discoverable through java_home. The iPhone client and the share extension use the same App Group. Select a development team and register both identifiers and `group.app.miraclescroll.shared` before signing for a phone. The simulator Debug entitlement is excluded from device and Release builds.
+Open `iosApp/MiracleScroll.xcodeproj` on an Apple silicon Mac. Use the MiracleScroll scheme and iOS 17 or later. Xcode calls `build-core.sh` before Swift compilation. Set JAVA_HOME to a JDK 17 installation or make it discoverable through java_home. Select a development team and assign `group.app.miraclescroll.shared` to the app, `ImportShare`, and `Broadcast` identifiers before signing for a phone. Release requests the Screen Recording entitlement for ScreenCaptureKit. For an iOS 27 Debug device build, set `MIRACLE_SCROLL_APP_ENTITLEMENTS=ScreenCapture.entitlements` and use a profile that grants `com.apple.developer.screen-recording`. A ReplayKit Debug build uses the App Group without the iOS 27 entitlement. The simulator Debug entitlement is excluded from device and Release builds.
 
 ```sh
 ./gradlew :core:iosSimulatorArm64Test
@@ -62,6 +62,8 @@ xcodebuild -project iosApp/MiracleScroll.xcodeproj -scheme MiracleScroll \
 The separate MiracleScroll Local scheme points to a local StoreKit catalog. It uses a simulated USD price. Production reads localized offers from the App Store. Configure `premium_lifetime` as a non-consumable in App Store Connect. StoreKit tests clear only simulated transactions.
 
 Select overlapping screenshots in Photos or Files. Review the suggested order and use the arrows to correct it. Alternatively choose a screen recording. You can also send a selection through the share extension and open the app to review it. The library keeps local copies. Use the detail menu to export to Photos or make a scrolling video. Editing saves a new file. Deleting a creation removes its private editable source as well.
+
+To verify live capture, tap **Capture Scroll**, confirm in the system picker, switch to a scrolling page, scroll, and stop from the system indicator. Return to Miracle Scroll and trim away the app switch and stop controls. Create the screenshot and verify that only the selected scroll is visible. Also test cancelling the system picker and creating a second capture. ReplayKit runs on iOS 17–26. ScreenCaptureKit requires a physical iPhone with iOS 27 or later. The simulator can exercise review and stitching with recorded fixtures.
 
 ## Source distribution
 
