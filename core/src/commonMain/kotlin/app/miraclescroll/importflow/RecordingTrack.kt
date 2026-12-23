@@ -28,6 +28,13 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
   internal fun atBoundary(span: Int): Boolean =
     !disconnected && detached == null && document?.atBoundary(span) == true
 
+  // Short bitmap imports can retry through the window journal on a verified revision.
+  val hasRevision get() = revision != null
+  internal var revision: RecordingRevision? = null
+    private set
+  private var beforeLoad: RecordingView? = null
+  private var pendingLoad: RecordingRevision? = null
+
   internal var observedCount = 0
     private set
   private var document: Run? = null
@@ -50,6 +57,8 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       disconnected = false
       return
     }
+    beforeLoad = null
+    pendingLoad = null
     val candidate = detached
     if (candidate != null && candidate.add(sample, index)) {
       if (!continuation && !primary.moving && candidate.moving) {
@@ -84,7 +93,9 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       if (opening?.offset(last) != 0) throw ImportFailure()
     }
     if (continuation && run.stationary) return emptyList()
-    return run.views(checkActive, !continuation && opening != null, intermediate)
+    val prefix = if (intermediate) revision?.let { run.prefix(it.before) } else null
+    if (prefix?.stationary == true) return emptyList()
+    return (prefix ?: run).views(checkActive, !continuation && opening != null, intermediate)
   }
 
   private inner class Run(first: RecordingSample, index: Int) {
@@ -134,6 +145,7 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       // Rank by consecutive stable observations, not by a fixed wait time.
       val steady = if (position == latest.position && sample.stableBody(latest.sample)) latest.steady + 1 else 0
       val current = RecordingView(sample, position, settledFrames >= 3, steady, sourceIndex = index)
+      if (this === document && detached == null && !disconnected) observeRevision(current)
       if (position > high.position) returning = true
       // An elastic turn can sit at the same pixel for several decoded frames.
       // A sustained pause at the extreme, unlike a short plateau, is a deliberate visit.
@@ -163,6 +175,63 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
       }
       retain(current)
       return true
+    }
+
+    private fun observeRevision(current: RecordingView) {
+      if (current.position == latest.position) {
+        if (pendingLoad != null) return
+        if (current.steady == 0 && latest.still && high.position - current.position >= height / 8) {
+          val before = beforeLoad ?: latest
+          beforeLoad = before.takeIf { current.sample.replacesSuffixOf(it.sample) }
+        }
+        return
+      }
+      // Wait through loading animations and use the last stationary frame.
+      val update = pendingLoad ?: beforeLoad?.let { RecordingRevision(it, latest.sample) } ?: return
+      beforeLoad = null
+      pendingLoad = null
+      val shift = current.position - update.before.position
+      if (current.position < latest.position || shift !in 1..height / 2) return
+      // Establish motion while the two views still have broad overlap.
+      // Keep that bridge until a full eighth of a viewport of new rows
+      // is visible below the old screen, excluding bottom controls.
+      if (update.bridge == null) {
+        if (shift > height / 3) return
+        if (shift < height / 6 || !update.continues(current.sample, shift)) {
+          pendingLoad = update
+          return
+        }
+        if (shift < height / 4) update.bridge = current
+      }
+      if (shift < height / 4) {
+        pendingLoad = update
+        return
+      }
+      update.bridge?.let { bridge ->
+        val travel = bridge.sample.videoOffset(current.sample) ?: return
+        if (abs(bridge.position + travel - current.position) > 1) return
+      }
+      // A new inline image travels too. Check the newly exposed rows against
+      // the previous visit before discarding any of the captured document.
+      val witness = samples.values.asSequence().filter {
+        it.sourceIndex < update.before.sourceIndex &&
+          it.position - update.before.position in height / 3..height * 3 / 4
+      }.minByOrNull { abs(it.position - update.before.position - height / 2) } ?: return
+      if (update.replacesContinuation(current, witness)) revision = update
+    }
+
+    // Re-register the prefix without the obsolete (possibly stretched) peak.
+    // Position zero is the shared frame even when the stop lies above it.
+    fun prefix(stop: RecordingView): Run {
+      val first = samples.getValue(0)
+      val prefix = Run(first.sample, first.sourceIndex)
+      val limit = max(0, stop.position)
+      fun keep(view: RecordingView) = view.position <= limit && view.sourceIndex <= stop.sourceIndex
+      for (view in stored() + pauses.values) if (keep(view)) prefix.retain(view)
+      prefix.bridges.putAll(bridges.filterValues(::keep))
+      prefix.retain(stop)
+      prefix.latest = stop
+      return prefix
     }
 
     // A reverse pass can close a previously unobserved gap. The returning
@@ -238,6 +307,35 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
     }
 
     private fun locate(sample: RecordingSample): Int? {
+      val position = matchPosition(sample) ?: return null
+      if (abs(position - latest.position) < height / 2 || previousAnchor == null) return position
+      // A repeated title can match a narrow overlap a whole card away.
+      // Override a jump only when two distinct references agree on a
+      // nearby position and the latest frame confirms it across the body.
+      val votes = mutableListOf<Pair<Int, Int>>()
+      for (ref in listOfNotNull(previousAnchor, latest) + samples.values) {
+        if (ref === anchor || abs(ref.position - latest.position) > height / 2) continue
+        checkActive()
+        val shift = ref.sample.videoOffset(sample) ?: continue
+        val alternate = ref.position + shift
+        val step = alternate - latest.position
+        if (abs(step) !in 1..height / 8 || abs(shift) > height / 2) continue
+        if (votes.any { (at, vote) -> abs(at - ref.position) >= height / 16 && abs(vote - alternate) <= 1 } &&
+            latest.sample.agreesAcrossBody(sample, step)) return alternate
+        votes += ref.position to alternate
+      }
+      return position
+    }
+
+    private fun RecordingSample.agreesAcrossBody(next: RecordingSample, step: Int): Boolean {
+      val start = (height / 6 + max(0, step)) * RECORDING_COLUMNS
+      val end = (height * 5 / 6 + min(0, step)) * RECORDING_COLUMNS
+      var error = 0L
+      for (i in start until end) error += abs(value(i) - next.value(i - step * RECORDING_COLUMNS))
+      return error <= (end - start) * 6L
+    }
+
+    private fun matchPosition(sample: RecordingSample): Int? {
       val fromAnchor = anchor.sample.videoOffset(sample)
       if (fromAnchor != null) return anchor.position + fromAnchor
       if (latest !== anchor) {
@@ -332,6 +430,16 @@ class RecordingTrack(private val budget: Long, private val checkActive: () -> Un
         val rigid = stop === latest || high.sample.videoOffset(stop.sample)?.let { abs(distance + it) <= 1 } == true
         (rigid && RecordingBands.emptyTail(base, high, stop)) ||
           (stop === settledBottom && high.sample.stretchedAbove(stop.sample, distance, checkActive))
+      } ?: stops.lastOrNull { stop ->
+        // At high frame rates the user can swipe back before the usual
+        // hold timeout. Require actual non-rigid stretch and a stable view
+        // of the resting edge. Keep both shared window anchors intact.
+        val distance = high.position - stop.position
+        stop.steady >= 2 && distance in 2..height / 10 &&
+          stop.position > low.position && (!continuation || stop.position > 0) &&
+          (!intermediate || stop.position > latest.position) &&
+          stop.sample.timeUs - high.sample.timeUs in 1L..1_000_000L &&
+          high.sample.stretchedAbove(stop.sample, distance, checkActive)
       }
       val endpoint = rebound?.let { stop -> stops.lastOrNull { it.position == stop.position } ?: stop } ?: high
       // A sheet settling into place can move a few pixels before any swipe.

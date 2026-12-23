@@ -26,6 +26,58 @@ class RecordingMotionTest {
     return RecordingSample(time, 432, height, pixels)
   }
 
+  // Two copies of a heading are 611 rows apart. The intervening strokes
+  // are unique. Both the repeated heading and the scroll are sampled at
+  // fractional row phases, so a narrow overlap can look more convincing
+  // than the true match across the body.
+  private val approach = listOf(0, 53, 100, 139, 180, 222, 266, 299, 329, 346, 360, 378)
+
+  @Test fun repeatedHeadingCannotTurnASmallAdvanceIntoALargeReverse() {
+    val random = Random(1)
+    val paper = IntArray(1600 * columns) { 240 }
+    for (y in 0..(paper.size / columns - 4) step 13) for (x in 1..62) {
+      if (random.nextInt(100) >= 18) continue
+      repeat(random.nextInt(2, 5)) { dy ->
+        paper[(y + dy) * columns + x] = random.nextInt(16, 76)
+      }
+    }
+    val title = 430
+    val duplicate = title + 611
+    val length = 290
+    paper.copyInto(paper, duplicate * columns, title * columns, (title + length) * columns)
+    val tops = approach + listOf(413, 446, 493)
+    val tracker = RecordingTrack(32L shl 20)
+    for ((index, top) in tops.withIndex()) {
+      val phase = when (top) {
+        360 -> -15
+        346, 378 -> 0
+        else -> 15
+      }
+      val pixels = ByteArray(height * columns) { i ->
+        val y = i / columns
+        val row = y + top
+        val shift = if (row in duplicate until duplicate + length) phase - 30 else phase
+        val value = paper[row * columns + i % columns]
+        val neighbor = paper[(row + if (shift < 0) -1 else 1) * columns + i % columns]
+        if (y < 56 || y >= 925) 110 else (value + (neighbor - value) * kotlin.math.abs(shift) / 100).toByte()
+      }
+      tracker.observe(RecordingSample(index * 11_000L, 432, height, pixels))
+    }
+    // The transition from the anchor at 360 to 413 is +53, not -558.
+    val views = tracker.finish {}
+    assertEquals(tops.last(), views.last().position)
+    for (view in views) assertEquals(tops[view.sourceIndex], view.position)
+  }
+
+  @Test fun realLargeReverseAfterSmallForwardStepsKeepsBothExtremes() {
+    val tops = approach + listOf(-198, -241, -299)
+    val tracker = RecordingTrack(32L shl 20)
+    for ((index, top) in tops.withIndex()) tracker.observe(frame(top + 400, index * 11_000L))
+    val views = tracker.finish {}
+    assertEquals(tops.max() - tops.min(), views.last().position)
+    for (view in views) assertEquals(tops[view.sourceIndex] - tops.min(), view.position)
+  }
+
   @Test fun unevenTimestampsPauseReverseAndLocalOcclusionPreserveExactOffsets() {
     val frames = listOf(
       frame(400, 0), frame(400, 33_333), frame(401, 97_000),

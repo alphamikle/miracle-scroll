@@ -18,6 +18,68 @@ class RecordingChromeTest {
   private val peak = bottom + 48
   private val mediaX = 10..53
 
+  @Test fun stickyDateBelowOpaqueHeaderDoesNotRepeatTouchMarksOrScrollThumb() {
+    val tops = approach + bottom
+    val random = Random(204)
+    val paper = ByteArray((bottom + height) * columns) { i ->
+      val x = i % columns
+      val y = i / columns
+      if (x in 3..58 && y % 29 < 14 && random.nextBoolean()) random.nextInt(40, 110).toByte()
+      else 238.toByte()
+    }
+    fun badge(x: Int, y: Int) = x in 25..38 && y in header + 8..header + 36
+    fun marker(index: Int, x: Int, y: Int): String? {
+      if (index == 0 || index == tops.lastIndex) return null
+      val dx = (x - 46 - index % 3) * width / columns
+      val dy = y - (540 - (index % 4) * 42)
+      if (dx * dx + dy * dy <= 19 * 19) return "touch"
+      val thumb = 220 + 32 * index
+      return if (x == columns - 1 && y in thumb until thumb + 84) "thumb" else null
+    }
+    val samples = tops.mapIndexed { index, top ->
+      val pixels = ByteArray(height * columns) { i ->
+        val x = i % columns
+        val y = i / columns
+        val original = paper[top * columns + i].toInt() and 255
+        when {
+          y < header -> if (x in 4..20 && y in 32..47) 231 else 42
+          badge(x, y) -> if (x in 28..35 && y in 113..121) 218 else 81
+          y >= footer -> 36
+          marker(index, x, y) == "touch" -> (3 * original + 64) / 4
+          marker(index, x, y) == "thumb" -> 124
+          else -> original
+        }.toByte()
+      }
+      RecordingSample(index * 33_333L, width, height, pixels)
+    }
+    val plan = ImportPlanner.recording(samples)
+    assertEquals(bottom + height, plan.height)
+    val leaks = mutableMapOf<String, Int>()
+    fun inspect(index: Int, start: Int, end: Int, left: Int, right: Int) {
+      for (row in start until end) for (x in 0 until columns) {
+        val pixel = (2 * x + 1) * width / (2 * columns)
+        if (pixel !in left until right) continue
+        val y = row - tops[index]
+        if (y < header && index != 0) fail("repeated header at $row")
+        if (badge(x, y) && index != 0) fail("repeated badge at $row")
+        val kind = marker(index, x, y) ?: continue
+        if (tops.indices.any { other ->
+            val local = row - tops[other]
+            local in header until footer && !badge(x, local) && marker(other, x, local) == null
+          }) leaks[kind] = (leaks[kind] ?: 0) + 1
+      }
+    }
+    for (page in plan.pages) {
+      assertEquals(tops[page.sourceIndex], page.position)
+      for (p in page.patches) inspect(page.sourceIndex, p.destinationY, p.destinationY + p.height, p.x, p.x + p.width)
+    }
+    for (fade in plan.fades) {
+      inspect(fade.beforeSourceIndex, fade.startY, fade.endY, 0, width)
+      inspect(fade.afterSourceIndex, fade.startY, fade.endY, 0, width)
+    }
+    assertTrue(leaks.isEmpty(), "avoidable marker samples in output: $leaks")
+  }
+
   @Test fun translucentControlsAppearOnlyAtTheOuterEdges() {
     checkRecording(approach + List(6) { bottom }, bottom, glass = true)
   }
