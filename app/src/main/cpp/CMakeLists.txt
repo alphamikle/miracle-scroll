@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22)
+project(miracle_pixels LANGUAGES C)
+add_library(miracle_pixels SHARED pixels.c)
+target_compile_options(miracle_pixels PRIVATE -O3 -Wall -Wextra -Werror)
+target_link_options(miracle_pixels PRIVATE "-Wl,-z,max-page-size=16384")

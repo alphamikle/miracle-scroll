@@ -3,12 +3,9 @@ package app.miraclescroll.importflow
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import android.graphics.Rect
 import android.net.Uri
 import android.os.CancellationSignal
 import app.miraclescroll.util.FinalImageExporter
-import app.miraclescroll.util.ImageStitcherOpenCV
-import app.miraclescroll.util.StitchResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
@@ -71,61 +68,49 @@ internal object ImportEngine {
     // Keep publication on the caller's IO dispatcher. A dispatcher switch after
     // beginCommit could discard a saved URI when cancellation races the update.
     val output = FinalImageExporter.export(context, image, applyWatermark = true,
-      beginCommit = beginCommit, checkActive = checkActive)
+      beginCommit = beginCommit, checkActive = checkActive, importPng = true)
     return (output as? FinalImageExporter.Result.Saved)?.capture?.uri ?: throw ImportFailure()
   }
 
   internal suspend fun decode(context: Context, uri: Uri, access: ImportAccess): Bitmap {
     val owner = checkNotNull(currentCoroutineContext()[Job])
     val source = ImageDecoder.createSource(java.util.concurrent.Callable { context.openImport(uri, owner) })
-    return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+    return decodeScreenshot(source, access)
+  }
+
+  internal fun decodeScreenshot(
+    source: ImageDecoder.Source, access: ImportAccess, header: (Int) -> Unit = {}
+  ): Bitmap =
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
       access.screenshot(info.size.height)
       if (info.size.width.toLong() * info.size.height > 48_000_000L || info.isAnimated) throw ImportFailure()
+      header(info.size.height)
       decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
       decoder.setOnPartialImageListener { false }
     }
-  }
 
   internal suspend fun assemble(
     context: Context, sources: List<Uri>, order: ScreenshotOrder? = null,
     manual: Boolean = false, access: ImportAccess = context.importAccess(sources.size), report: (Float) -> Unit
   ): Bitmap {
     access.checkAccess()
-    val plan = when {
-      manual -> try {
-        ScreenshotOrder.resolve(context, sources, access).takeIf { it.pages == sources }
-      } catch (_: ImportFailure) { null }
-      order?.pages == sources -> order
-      else -> ScreenshotOrder.resolve(context, sources, access) { report(.35f * it) }
-    }
-    val pages = plan?.pages ?: sources
-    val start = if (plan != null && plan !== order) .35f else 0f
-    if (plan?.bands != null) return plan.bands.render(context, plan, access) { report(start + (1 - start) * it) }
-    val engine = ImageStitcherOpenCV(context, allowDiagnosticFrames = false)
-    var bounds: Rect? = null
-    try {
-      for ((index, uri) in pages.withIndex()) {
-        currentCoroutineContext().ensureActive()
-        val image = decode(context, uri, access)
-        try {
-          val area = Rect(0, 0, image.width, image.height)
-          if (bounds != null && bounds != area) throw ImportFailure(index)
-          bounds = area
-          // No accessibility geometry is available for imported images. Let the
-          // matcher search the complete display, without blended animation frames.
-          val expected = if (index == 0) 0 else plan?.positions?.let { it[index] - it[index - 1] }
-          val match = engine.addFrame(image, expected ?: (image.height / 2), null, area)
-          if (match is StitchResult.MemoryLimit) throw ImportFailure()
-          if (match !is StitchResult.Accepted || (index > 0 && match.newRows <= 0)) throw ImportFailure(index)
-          if (expected != null && kotlin.math.abs(match.newRows - expected) > 1) throw ImportFailure(index)
-        } finally {
-          image.recycle()
+    val reviewed = order?.takeIf { !manual && it.pages == sources }
+    val scratch = if (reviewed != null) reviewed.takeCache() else ScreenshotCache()
+    return scratch.use { cache ->
+      val plan = when {
+        manual -> try {
+          ScreenshotOrder.plan(context, sources, access, cache).takeIf { it.pages == sources }
+        } catch (_: ImportFailure) {
+          cache?.finishOrdering()
+          null
         }
-        report(start + (1 - start) * (index + 1f) / pages.size)
+        reviewed != null -> reviewed
+        else -> ScreenshotOrder.plan(context, sources, access, cache) { report(.35f * it) }
       }
-      return engine.getFinalScreenshot() ?: throw ImportFailure()
-    } finally {
-      engine.reset()
+      val start = if (plan != null && plan !== order) .35f else 0f
+      val progress = { fraction: Float -> report(start + (1 - start) * fraction) }
+      if (plan?.bands != null) plan.bands.renderPages(context, plan, access, cache, progress)
+      else ScreenshotRenderer.render(context, plan?.pages ?: sources, plan?.positions, access, cache, progress)
     }
   }
 }

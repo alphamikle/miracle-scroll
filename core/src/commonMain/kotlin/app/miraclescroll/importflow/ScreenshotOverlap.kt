@@ -9,19 +9,20 @@ import kotlin.math.sqrt
 internal object ScreenshotOverlap {
   private const val stride = RECORDING_COLUMNS
 
-  fun displacement(a: RecordingSample, b: RecordingSample, check: () -> Unit): Int? {
+  fun displacement(a: RecordingSample, b: RecordingSample, check: () -> Unit,
+                   votes: IntArray = a.displacementVotes(b, a.height * 2 / 3)): Int? {
     val h = a.height
     if (h < 120) return null
     val limit = h * 2 / 3
-    val votes = a.displacementVotes(b, limit)
     val peaks = ArrayList<Pair<Int, Double>>()
-    repeat(16) {
+    for (candidate in 0 until 16) {
       check()
-      val peak = votes.indices.maxByOrNull { votes[it] }!!
-      if (votes[peak] < 8) return@repeat
+      var peak = 0
+      for (k in votes.indices) if (votes[k] > votes[peak]) peak = k
+      if (votes[peak] < 8) break
       val dy = peak - limit
       votes[peak] = 0
-      if (abs(dy) < h / 16) return@repeat
+      if (abs(dy) < h / 16) continue
       val score = if (dy > 0) score(a, b, dy) else score(b, a, -dy)
       if (score > .55) peaks += dy to score
     }

@@ -32,6 +32,8 @@ struct ImportReview: View {
     @State private var browsing = false
     @State private var showPremium = false
     @State private var manual = false
+    @State private var selectionCount = 0
+    @State private var prepared: MediaEngine.PreparedScreenshots?
     @State private var sortRevision = 0
     @State private var arranging = false
     @State private var status: String?
@@ -46,6 +48,9 @@ struct ImportReview: View {
     @State private var player: AVPlayer?
     @State private var duration: Double?
     private var display: CGSize { UIScreen.main.nativeBounds.size }
+
+    // Conversion panels only need the final order, after duplicates have been removed.
+    private var panelSources: [URL] { !input.video && status != nil ? [] : files }
 
     var body: some View {
         NavigationStack {
@@ -130,11 +135,12 @@ struct ImportReview: View {
                 Button("OK", role: .cancel) {}
             } message: { Text(failure ?? "") }
             .sheet(isPresented: $showPremium) { PremiumSheet() }
-            .task(id: files) {
+            .task(id: panelSources) {
                 panels = []
-                let sources = files
+                let sources = panelSources
+                guard !sources.isEmpty else { return }
                 let images = await SourcePreviews.load(sources, video: input.video)
-                guard !Task.isCancelled, sources == files else { return }
+                guard !Task.isCancelled, sources == panelSources else { return }
                 panels = images
             }
             .task {
@@ -151,6 +157,7 @@ struct ImportReview: View {
                 guard preview == nil, !picking, !browsing, !showPremium, !arranging else { return }
                 work?.cancel()
                 player?.pause()
+                prepared = nil
                 files.forEach(remove)
             }
         }
@@ -192,6 +199,7 @@ struct ImportReview: View {
     }
 
     private func reorder(_ from: IndexSet, _ to: Int) {
+        prepared = nil
         files.move(fromOffsets: from, toOffset: to)
         manual = true
     }
@@ -207,7 +215,9 @@ struct ImportReview: View {
     private func removePage(_ index: Int) {
         guard files.indices.contains(index) else { return }
         withAnimation(reduced ? nil : .snappy) {
+            prepared = nil
             remove(files.remove(at: index))
+            selectionCount = files.isEmpty ? 0 : max(files.count, selectionCount - 1)
             manual = true
         }
     }
@@ -215,13 +225,14 @@ struct ImportReview: View {
     private func move(_ index: Int, _ direction: Int) {
         guard files.indices.contains(index), files.indices.contains(index + direction) else { return }
         withAnimation(reduced ? .easeOut(duration: 0.15) : .snappy(duration: 0.32)) {
+            prepared = nil
             files.swapAt(index, index + direction)
             manual = true
         }
     }
 
     private func validateCount(_ added: Int) throws {
-        if !input.video && store.access.screenshotCount(count: Int32(files.count + added)) != nil { throw ImportIssue.count }
+        if !input.video && store.access.screenshotCount(count: Int32(clamping: selectionCount + added)) != nil { throw ImportIssue.count }
     }
 
     private func run(preparing: Bool = true, _ operation: @escaping @MainActor () async throws -> Void) {
@@ -258,6 +269,8 @@ struct ImportReview: View {
             duration = time
             if store.access.videoDuration(microseconds: micros) != nil { throw ImportIssue.duration }
         } else {
+            prepared = nil
+            selectionCount += urls.count
             files.append(contentsOf: urls)
             if files.count >= 2 { try await sort() }
         }
@@ -265,11 +278,14 @@ struct ImportReview: View {
 
     private func sort() async throws {
         status = "Finding overlaps…"
-        let ordered = try await MediaEngine.ordered(files, access: store.access, display: display)
+        prepared = nil
+        let batch = try await MediaEngine.prepareScreenshots(files, access: store.access, display: display)
         try Task.checkCancellation()
-        for url in files where !ordered.contains(url) { remove(url) }
+        let retained = Set(batch.files)
+        for url in files where !retained.contains(url) { remove(url) }
         withAnimation(reduced ? .easeOut(duration: 0.15) : .snappy(duration: 0.34)) {
-            files = ordered
+            files = batch.files
+            prepared = batch
             manual = false
             sortRevision += 1
         }
@@ -290,7 +306,13 @@ struct ImportReview: View {
         if input.video, let url = files.first {
             pending = try await MediaEngine.stageRecording(url, access: access, progress: update)
         } else {
-            let image = try await MediaEngine.stitch(files, manual: manual, access: access, display: display, progress: update)
+            let image: CGImage
+            do {
+                defer { prepared?.discardPixels() }
+                try validateCount(0)
+                image = try await MediaEngine.stitch(files, manual: manual, access: access, display: display,
+                                                     prepared: prepared, progress: update)
+            }
             try Task.checkCancellation()
             conversion?.saving = true
             guard store.isPremium == access.canCustomizeWatermark else { throw LibraryIssue.changed }

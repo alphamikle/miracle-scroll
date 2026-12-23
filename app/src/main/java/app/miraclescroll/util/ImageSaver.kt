@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import app.miraclescroll.importflow.ImportRestricted
+import app.miraclescroll.importflow.writeOpaqueImportPng
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
@@ -21,12 +22,14 @@ object ImageSaver {
   private const val TAG = "ImageSaver"
   private val publicationLock = Any()
 
+  private val platformPngWriter: (Bitmap, OutputStream) -> Boolean = { bitmap, output ->
+    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+  }
+
   /** Instrumentation can replace this gallery-only writer and restore it in a finally block. */
   @VisibleForTesting
   @Volatile
-  internal var galleryPngWriter: (Bitmap, OutputStream) -> Boolean = { bitmap, output ->
-    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-  }
+  internal var galleryPngWriter: (Bitmap, OutputStream) -> Boolean = platformPngWriter
 
   /**
    * Saves a bitmap to the device's gallery
@@ -42,9 +45,12 @@ object ImageSaver {
     publishToGallery(context, bitmap, checkActive = {}) != null
 
   internal fun publishToGallery(
-    context: Context, bitmap: Bitmap, beginCommit: () -> Unit = {}, checkActive: () -> Unit
-  ): SavedCapture? = publishPng(context, bitmap.width, bitmap.height, beginCommit, checkActive) {
-    galleryPngWriter(bitmap, it)
+    context: Context, bitmap: Bitmap, beginCommit: () -> Unit = {}, checkActive: () -> Unit,
+    importPng: Boolean = false
+  ): SavedCapture? = publishPng(context, bitmap.width, bitmap.height, beginCommit, checkActive) { output ->
+    val writer = galleryPngWriter
+    (importPng && writer === platformPngWriter && writeOpaqueImportPng(bitmap, output, checkActive)) ||
+      writer(bitmap, output)
   }
 
   /** Both encoders close the output before claiming publication. */

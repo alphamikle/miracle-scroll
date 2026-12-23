@@ -40,7 +40,7 @@ internal object RecordingSpool {
         journal.write(bytes)
       }
 
-      decoder.read({ _, _ -> true }) { sample, fraction ->
+      decoder.analyze { sample, fraction ->
         append(stream.observe(sample, cancelled))
         progress(.48f * fraction)
       }
@@ -144,6 +144,15 @@ internal class RecordingWindowWriter(
   private class Piece(
     val offset: Long, val x: Int, val y: Int, val width: Int, val rows: Int, val fade: ImportFade?
   )
+  // Whole-width, non-blended windows can be placed directly in the raster.
+  // Only windows with split ownership need the random-access staging file.
+  private var direct: Boolean? = null
+  private fun startOf(window: RecordingWindow): Long {
+    val start = Math.addExact(Math.subtractExact(window.origin, top), window.start.toLong())
+    if (start < 0 || start > height.toLong() - (window.end - window.start)) throw ImportFailure()
+    return start
+  }
+
   private val blender = RecordingFadeBlender(width)
   private val pieces = mutableListOf<Piece>()
   private val pixels = IntArray(width * STRIP_ROWS)
@@ -156,26 +165,44 @@ internal class RecordingWindowWriter(
     readPixels: (x: Int, y: Int, width: Int, rows: Int, output: IntArray) -> Unit
   ) {
     if (window.plan.width != width) throw ImportFailure()
+    val straight = direct ?: (window.plan.fades.isEmpty() &&
+      window.plan.pages.all { owner -> owner.patches.all { it.x == 0 && it.width == width } }).also { direct = it }
+    val start = startOf(window)
     fun stage(x: Int, w: Int, from: Int, until: Int, sourceY: Int, fade: ImportFade? = null) {
       val end = minOf(window.end, until)
       var y = maxOf(window.start, from)
       while (y < end) {
         check()
         val local = y - window.start
-        val rows = minOf(STRIP_ROWS - local % STRIP_ROWS, end - y)
+        val rows = minOf(if (straight) STRIP_ROWS else STRIP_ROWS - local % STRIP_ROWS, end - y)
         val source = sourceY + (y - from)
         if (source < 0 || source > frameHeight - rows) throw ImportFailure()
         readPixels(x, source, w, rows, pixels)
-        pieces += Piece(staging.filePointer, x, local, w, rows, fade)
         val count = rows * w
         packed.rewind()
         packed.put(pixels, 0, count)
-        staging.write(bytes, 0, count * 4)
+        if (straight) {
+          raster.seek((start + local) * width * 4)
+          raster.write(bytes, 0, count * 4)
+        } else {
+          pieces += Piece(staging.filePointer, x, local, w, rows, fade)
+          staging.write(bytes, 0, count * 4)
+        }
         y += rows
       }
     }
-    for (patch in page.patches) {
-      stage(patch.x, patch.width, patch.destinationY, patch.destinationY + patch.height, patch.sourceY)
+    var cursor = 0
+    while (cursor < page.patches.size) {
+      val patch = page.patches[cursor++]
+      var end = patch.destinationY + patch.height
+      while (cursor < page.patches.size) {
+        val next = page.patches[cursor]
+        if (next.x != patch.x || next.width != patch.width || next.destinationY != end ||
+          next.sourceY - patch.sourceY != end - patch.destinationY) break
+        end += next.height
+        cursor++
+      }
+      stage(patch.x, patch.width, patch.destinationY, end, patch.sourceY)
     }
     // The patches already supply the owning half. Stage only the opposite
     // rows while this frame is live, regardless of its place in decode order.
@@ -189,9 +216,11 @@ internal class RecordingWindowWriter(
   }
 
   fun commit(window: RecordingWindow) {
-    val start = Math.addExact(Math.subtractExact(window.origin, top), window.start.toLong())
+    val straight = direct
+    direct = null
+    if (straight == true) return
+    val start = startOf(window)
     val length = window.end - window.start
-    if (start < 0 || start > height.toLong() - length) throw ImportFailure()
     raster.seek(start * width * 4)
     // Finish all owning patches in a strip before blending any alternate rows.
     pieces.sortBy { (it.y / STRIP_ROWS) * 2 + if (it.fade == null) 0 else 1 }

@@ -52,6 +52,108 @@ final class MediaTests: XCTestCase {
         }
     }
 
+    func testPreparedOrderSurvivesDuplicateRemovalAndPixelCacheDiscard() async throws {
+        let first = try screenshot(0), last = try screenshot(360)
+        let middle = try screenshot(180, rotated: true), duplicate = try screenshot(180)
+        var prepared = try await MediaEngine.prepareScreenshots([last, middle, duplicate, first],
+                                                                access: free, display: display)
+        XCTAssertEqual(prepared.files, [first, middle, last])
+        try FileManager.default.removeItem(at: duplicate)
+        let reference = try await MediaEngine.stitch(prepared.files, manual: false, access: free,
+                                                     display: display) { _ in }
+        let expected = try pixels(reference)
+        for attempt in 0...1 {
+            if attempt == 1 { prepared.discardPixels() }
+            var updates = [Double]()
+            let image = try await MediaEngine.stitch(prepared.files, manual: false, access: free,
+                                                     display: display, prepared: prepared) { updates.append($0) }
+            XCTAssertEqual(updates.first, 0.6, "Creation should skip sampling and planning")
+            XCTAssertEqual(updates, updates.sorted())
+            XCTAssertEqual(updates.last, 1)
+            XCTAssertEqual(image.height, 872)
+            XCTAssertTrue(try pixels(image) == expected)
+        }
+    }
+
+    func testPreparedOrderDoesNotOverrideManualOrChangedSelection() async throws {
+        let a = try screenshot(0), b = try screenshot(180), c = try screenshot(360)
+        let prepared = try await MediaEngine.prepareScreenshots([c, a, b], access: free, display: display)
+        for (files, manual) in [([a, b, c], true), ([c, b, a], false), ([a, b], false)] {
+            var updates = [Double]()
+            let image = try await MediaEngine.stitch(files, manual: manual, access: free, display: display,
+                                                     prepared: prepared) { updates.append($0) }
+            XCTAssertLessThan(try XCTUnwrap(updates.first), 0.6)
+            XCTAssertEqual(image.height, files.count == 2 ? 692 : 872)
+        }
+        do {
+            _ = try await MediaEngine.stitch([c, b, a], manual: true, access: free, display: display,
+                                             prepared: prepared) { _ in }
+            XCTFail("A previous automatic plan must not rescue an invalid manual join")
+        } catch ImportIssue.overlap(let index) {
+            XCTAssertEqual(index, 1)
+        }
+    }
+
+    func testPreparedOrderRejectsStalePixelsAtTheSameURL() async throws {
+        let a = try screenshot(0), b = try screenshot(180)
+        let files = [a, b]
+        for atomic in [true, false] {
+            let prepared = try await MediaEngine.prepareScreenshots(files, access: free, display: display)
+            let offset = atomic ? 240 : 120
+            let replacement = try Data(contentsOf: screenshot(offset))
+            try replacement.write(to: b, options: atomic ? .atomic : [])
+            let image = try await MediaEngine.stitch(files, manual: false, access: free, display: display,
+                                                     prepared: prepared) { _ in }
+            XCTAssertEqual(image.height, 512 + offset)
+        }
+        let prepared = try await MediaEngine.prepareScreenshots(files, access: free, display: display)
+        try FileManager.default.removeItem(at: b)
+        do {
+            _ = try await MediaEngine.stitch(files, manual: false, access: free, display: display,
+                                             prepared: prepared) { _ in }
+            XCTFail("Deleted imports must not be restored from scratch storage")
+        } catch ImportIssue.unreadableImage {}
+    }
+
+    func testPreparedOrderRechecksOriginalCountAndOrientedDisplayLimit() async throws {
+        let a = try screenshot(0, rotated: true), b = try screenshot(180, rotated: true)
+        let premium = AccessPolicy(premium: true)
+        let many = try await MediaEngine.prepareScreenshots([b, a, b, a, b, a], access: premium, display: display)
+        XCTAssertEqual(many.files, [a, b])
+        do {
+            _ = try await MediaEngine.stitch(many.files, manual: false, access: free, display: display,
+                                             prepared: many) { _ in }
+            XCTFail("Deduplication must not bypass the original count limit")
+        } catch ImportIssue.count {}
+        let pair = try await MediaEngine.prepareScreenshots([b, a], access: premium, display: display)
+        do {
+            _ = try await MediaEngine.stitch(pair.files, manual: false, access: free,
+                                             display: CGSize(width: 256, height: 300), prepared: pair) { _ in }
+            XCTFail("The oriented height exceeds the current display limit")
+        } catch ImportIssue.height(let limit) {
+            XCTAssertEqual(limit, 450)
+        }
+    }
+
+    func testPreparedFadesMatchFreshPixelsAndRespectCancellation() async throws {
+        let files = [try screenshot(330, paper: true), try screenshot(0, paper: true)]
+        let prepared = try await MediaEngine.prepareScreenshots(files, access: free, display: display)
+        let reference = try await MediaEngine.stitch(files, manual: false, access: free, display: display) { _ in }
+        let image = try await MediaEngine.stitch(prepared.files, manual: false, access: free,
+                                                 display: display, prepared: prepared) { _ in }
+        XCTAssertTrue(try pixels(reference) == pixels(image))
+        let task = Task {
+            try await MediaEngine.stitch(prepared.files, manual: false, access: free,
+                                         display: display, prepared: prepared) { progress in
+                if progress > 0.6 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do {
+            _ = try await task.value
+            XCTFail("A cancelled prepared render returned an image")
+        } catch is CancellationError {}
+    }
+
     func testManualOrderRejectsReverseAndDuplicates() async throws {
         let a = try screenshot(0), b = try screenshot(200)
         let forward = try await MediaEngine.stitch([a, b], manual: true, access: free, display: display) { _ in }
@@ -418,5 +520,38 @@ extension MediaTests {
             XCTFail("Cancelled PNG encoding returned a draft")
         } catch is CancellationError {}
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["input"])
+    }
+}
+
+extension MediaTests {
+    func testTransparentLastStripFallsBackWithoutPublishingASecondFile() async throws {
+        let canvas = try MediaCanvas.bitmap(width: 256, height: 2140)
+        canvas.setFillColor(gray: 0.35, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 256, height: 2140))
+        canvas.clear(CGRect(x: 10, y: 0, width: 4, height: 1))
+        let source = try XCTUnwrap(canvas.makeImage())
+        XCTAssertNil(try LocalLibrary.stageOpaqueScreenshot(source, access: free, in: folder))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        let pending = try await LocalLibrary.stage(source, access: free, in: folder, preview: true)
+        let capture = try await pending.publish { true }
+        let original = try LocalLibrary.load(LocalLibrary.original(capture))
+        XCTAssertEqual(try pixels(original)[2139 * 256 + 10] >> 24, 0)
+        XCTAssertEqual(try LocalLibrary.entries(in: folder).count, 1)
+    }
+
+    func testStreamedScreenshotAndEditableOriginalPreserveRasterRows() async throws {
+        let canvas = try MediaCanvas.bitmap(width: 256, height: 2300)
+        let base = try XCTUnwrap(canvas.data).assumingMemoryBound(to: UInt32.self)
+        for y in 0..<2300 {
+            for x in 0..<256 { base[y * 256 + x] = 0xff000000 | UInt32(y * 256 + x) }
+        }
+        let source = try XCTUnwrap(canvas.makeImage())
+        let pending = try XCTUnwrap(LocalLibrary.stageOpaqueScreenshot(source, access: free, in: folder))
+        let capture = try await pending.publish { true }
+        let original = try pixels(LocalLibrary.load(LocalLibrary.original(capture)))
+        let saved = try pixels(LocalLibrary.load(capture.url))
+        let start = (pending.height - 2300) / 2 * 256
+        XCTAssertTrue(original == (try pixels(source)))
+        XCTAssertTrue(saved[start..<(start + original.count)].elementsEqual(original))
     }
 }

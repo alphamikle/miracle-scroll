@@ -24,7 +24,7 @@ internal object RecordingPng {
     val plan = CaptureWatermark.plan(width, WatermarkStore.current(context))
     val total = Math.addExact(height, plan.extra)
     val saved = ImageSaver.publishPng(context, width, total, beginCommit, checkActive) { output ->
-      writeRgbPng(output, width, total, checkActive) { emit ->
+      writeRgbPng(output, width, total, checkActive, importPng = true) { emit ->
         val pixels = IntArray(width * STRIP_ROWS)
         val bytes = ByteArray(pixels.size * 4)
         val packed = ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder()).asIntBuffer()
@@ -80,14 +80,15 @@ internal object RecordingPng {
 }
 
 /** Non-interlaced RGB8 or RGBA8. All IDAT chunks together form a single zlib stream.
- * The producer supplies exactly [height] opaque ARGB rows and may reuse its buffer. */
+ * The producer supplies exactly [height] ARGB rows and may reuse its buffer. */
 internal fun writeRgbPng(
   output: OutputStream, width: Int, height: Int, checkActive: () -> Unit,
-  alpha: Boolean = false, produce: (emit: (pixels: IntArray, offset: Int) -> Unit) -> Unit
+  alpha: Boolean = false, importPng: Boolean = false,
+  produce: (emit: (pixels: IntArray, offset: Int) -> Unit) -> Unit
 ) {
   require(width in 1..16384 && height > 0)
   checkActive()
-  val out = DataOutputStream(output)
+  val out = DataOutputStream(if (importPng) output.buffered(64 * 1024) else output)
   val crc = CRC32()
   val idat = "IDAT".toByteArray(Charsets.US_ASCII)
   fun chunk(type: ByteArray, bytes: ByteArray, count: Int = bytes.size) {
@@ -104,8 +105,13 @@ internal fun writeRgbPng(
   out.write(byteArrayOf(0x89.toByte(), 80, 78, 71, 13, 10, 26, 10))
   val header = ByteBuffer.allocate(13).putInt(width).putInt(height).put(8).put(if (alpha) 6 else 2).array()
   chunk("IHDR".toByteArray(Charsets.US_ASCII), header)
+  if (importPng && !alpha && canParallelizePng(width, height)) {
+    writeImportBlocks(width, height, checkActive, { data, size -> chunk(idat, data, size) }, produce)
+    chunk("IEND".toByteArray(Charsets.US_ASCII), ByteArray(0))
+    out.flush()
+    return
+  }
   val line = ByteArray(1 + width * (if (alpha) 4 else 3))
-  line[0] = 1 // PNG Sub filter: encode each channel relative to the pixel on its left.
   val buffer = ByteArray(64 * 1024)
   var used = 0
   var rows = 0
@@ -123,18 +129,7 @@ internal fun writeRgbPng(
     produce { pixels, offset ->
       if (rows >= height) throw ImportFailure()
       if (rows % STRIP_ROWS == 0) checkActive()
-      var previous = 0
-      var at = 1
-      for (x in 0 until width) {
-        val color = pixels[offset + x]
-        // Missing patches and unwritten sparse rows must never become black content.
-        if (!alpha && color ushr 24 != 255) throw ImportFailure()
-        line[at++] = ((color ushr 16) - (previous ushr 16)).toByte()
-        line[at++] = ((color ushr 8) - (previous ushr 8)).toByte()
-        line[at++] = (color - previous).toByte()
-        if (alpha) line[at++] = ((color ushr 24) - (previous ushr 24)).toByte()
-        previous = color
-      }
+      packSubRow(pixels, offset, width, line, 0, alpha)
       zlib.setInput(line)
       while (!zlib.needsInput()) drain()
       rows++
@@ -147,5 +142,23 @@ internal fun writeRgbPng(
     out.flush()
   } finally {
     zlib.end()
+  }
+}
+
+internal fun packSubRow(
+  pixels: IntArray, offset: Int, width: Int, line: ByteArray, start: Int, alpha: Boolean
+) {
+  line[start] = 1 // PNG Sub filter: encode each channel relative to the pixel on its left.
+  var previous = 0
+  var at = start + 1
+  for (x in 0 until width) {
+    val color = pixels[offset + x]
+    // Missing patches and unwritten sparse rows must never become black content.
+    if (!alpha && color ushr 24 != 255) throw ImportFailure()
+    line[at++] = ((color ushr 16) - (previous ushr 16)).toByte()
+    line[at++] = ((color ushr 8) - (previous ushr 8)).toByte()
+    line[at++] = (color - previous).toByte()
+    if (alpha) line[at++] = ((color ushr 24) - (previous ushr 24)).toByte()
+    previous = color
   }
 }

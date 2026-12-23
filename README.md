@@ -18,7 +18,7 @@ Importing files works without enabling a service. For live capture, follow the s
 
 ## Build
 
-Community uses the shared Kotlin Multiplatform engine and an offline provider. Use JDK 17, Android SDK 36 and the Gradle wrapper. Set ANDROID_HOME to the SDK directory.
+Community uses the shared Kotlin Multiplatform engine and an offline provider. Use JDK 17, Android SDK 36, NDK 28.2.13676358, CMake 3.22.1 and the Gradle wrapper. Set ANDROID_HOME to the SDK directory.
 
 ```sh
 ./gradlew :core:jvmTest :app:assembleRelease :app:testReleaseUnitTest :app:lintVitalRelease

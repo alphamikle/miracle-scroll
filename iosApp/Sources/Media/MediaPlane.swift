@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import ScrollCore
@@ -63,30 +64,68 @@ struct MediaPlane {
         stepY = axes.b * bytes + axes.d * stride
     }
 
+    // Reuse only the sampling grid and scratch bytes. The tracker retains its
+    // own copy, and decoder padding can change even at a fixed resolution.
+    struct Sampler {
+        private let columns = Int(ImportPlanner.shared.columns)
+        private var width = 0, stepX = 0
+        private var offsets = [Int]()
+        private var bytes = Data()
+
+        mutating func sample(_ plane: MediaPlane, time: Int64) throws -> RecordingSample {
+            if width != plane.width || stepX != plane.stepX {
+                width = plane.width
+                stepX = plane.stepX
+                offsets = (0..<columns).map { ((2 * $0 + 1) * width / (2 * columns)) * stepX }
+            }
+            let count = plane.height * columns
+            if bytes.count != count { bytes = Data(count: count) }
+            let grid = offsets
+            try bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                guard let base = buffer.baseAddress else { throw ImportIssue.motion }
+                try plane.gather(grid, into: base.assumingMemoryBound(to: UInt8.self))
+            }
+            let values = SampleBytes.shared.doCopy(data: bytes)
+            return try RecordingSample(timeUs: time, width: Int32(width), height: Int32(plane.height), luma: values)
+        }
+    }
+
     func sample(time: Int64) throws -> RecordingSample {
-        let columns = Int(ImportPlanner.shared.columns)
-        let offsets = (0..<columns).map { ((2 * $0 + 1) * width / (2 * columns)) * stepX }
-        var bytes = Data(count: height * columns)
-        try bytes.withUnsafeMutableBytes { (values: UnsafeMutableRawBufferPointer) in
-            var index = 0
-            for y in 0..<height {
-                if y % 64 == 0 { try Task.checkCancellation() }
-                let row = (origin + y * stepY).assumingMemoryBound(to: UInt8.self)
-                for offset in offsets {
-                    let value: UInt8
-                    if luma {
-                        value = row[offset]
-                    } else {
+        var sampler = Sampler()
+        return try sampler.sample(self, time: time)
+    }
+
+    private func gather(_ offsets: [Int], into values: UnsafeMutablePointer<UInt8>) throws {
+        let columns = offsets.count
+        for start in stride(from: 0, to: height, by: 64) {
+            try Task.checkCancellation()
+            let rows = min(64, height - start)
+            let source = (origin + start * stepY).assumingMemoryBound(to: UInt8.self)
+            let target = values + start * columns
+            if luma && abs(stepY) == 1 {
+                // A quarter turn makes consecutive display rows adjacent in memory.
+                for x in offsets.indices {
+                    let line = source + offsets[x]
+                    for y in 0..<rows { target[y * columns + x] = line[y * stepY] }
+                }
+            } else if luma {
+                for y in 0..<rows {
+                    let row = source + y * stepY
+                    let out = target + y * columns
+                    for x in offsets.indices { out[x] = row[offsets[x]] }
+                }
+            } else {
+                for y in 0..<rows {
+                    let row = source + y * stepY
+                    let out = target + y * columns
+                    for x in offsets.indices {
+                        let offset = offsets[x]
                         let blue = Int(row[offset]), green = Int(row[offset + 1]), red = Int(row[offset + 2])
-                        value = UInt8((77 * red + 150 * green + 29 * blue) >> 8)
+                        out[x] = UInt8((77 * red + 150 * green + 29 * blue) >> 8)
                     }
-                    values[index] = value
-                    index += 1
                 }
             }
         }
-        let values = SampleBytes.shared.doCopy(data: bytes)
-        return try RecordingSample(timeUs: time, width: Int32(width), height: Int32(height), luma: values)
     }
 
     func copy(x: Int, y: Int, count: Int, rows: Int, into destination: UnsafeMutableRawPointer,
@@ -94,16 +133,37 @@ struct MediaPlane {
         guard !luma, x >= 0, y >= 0, count > 0, rows >= 0, x + count <= width, y + rows <= height else {
             throw ImportIssue.motion
         }
-        for line in 0..<rows {
-            if line % 64 == 0 { try Task.checkCancellation() }
-            let source = origin + (y + line) * stepY + x * stepX
-            let target = destination + line * stride
-            if stepX == 4 {
-                target.copyMemory(from: source, byteCount: count * 4)
-            } else {
-                let pixels = target.assumingMemoryBound(to: UInt32.self)
-                for column in 0..<count {
-                    pixels[column] = source.load(fromByteOffset: column * stepX, as: UInt32.self)
+        for start in Swift.stride(from: 0, to: rows, by: 64) {
+            try Task.checkCancellation()
+            let lines = min(64, rows - start)
+            let source = origin + (y + start) * stepY + x * stepX
+            let target = destination + start * stride
+            if stepX == 4 && stepY == count * 4 && stride == stepY {
+                target.copyMemory(from: source, byteCount: lines * stride)
+            } else if stepX == 4 {
+                for line in 0..<lines {
+                    (target + line * stride).copyMemory(from: source + line * stepY, byteCount: count * 4)
+                }
+            } else if (stepY == 4 && stepX < -4) || (stepY == -4 && stepX > 4) {
+                // Rotate only the selected rectangle. Its coded dimensions are
+                // exactly swapped, so vImage moves whole pixels without sampling.
+                let clockwise = stepY == 4
+                let first = source + (clockwise ? (count - 1) * stepX : (lines - 1) * stepY)
+                var input = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: first),
+                                          height: UInt(count), width: UInt(lines), rowBytes: abs(stepX))
+                var output = vImage_Buffer(data: target, height: UInt(lines), width: UInt(count), rowBytes: stride)
+                let turn = clockwise ? kRotate90DegreesClockwise : kRotate90DegreesCounterClockwise
+                if vImageRotate90_ARGB8888(&input, &output, UInt8(turn), [0, 0, 0, 0],
+                                           vImage_Flags(kvImageDoNotTile)) == kvImageNoError { continue }
+                // Overwrite any partially rotated output using the scalar path.
+            }
+            if stepX != 4 {
+                for line in 0..<lines {
+                    let row = source + line * stepY
+                    let pixels = (target + line * stride).assumingMemoryBound(to: UInt32.self)
+                    for column in 0..<count {
+                        pixels[column] = row.loadUnaligned(fromByteOffset: column * stepX, as: UInt32.self)
+                    }
                 }
             }
         }

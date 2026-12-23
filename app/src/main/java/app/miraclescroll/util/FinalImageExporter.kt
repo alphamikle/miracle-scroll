@@ -37,6 +37,7 @@ object FinalImageExporter {
     bitmap: Bitmap,
     applyWatermark: Boolean,
     forceShare: Boolean = false,
+    importPng: Boolean = false,
     beginCommit: () -> Unit = {},
     checkActive: () -> Unit = {}
   ): Result {
@@ -47,7 +48,7 @@ object FinalImageExporter {
 
       try {
         if (!forceShare && PermissionManager.hasStoragePermission(context)) {
-          ImageSaver.publishToGallery(context, bitmapFinal, beginCommit, checkActive)
+          ImageSaver.publishToGallery(context, bitmapFinal, beginCommit, checkActive, importPng)
             ?.let { Result.Saved(it, plan?.above ?: 0) }
             ?: Result.Error(context.captureLanguage().getString(R.string.export_write_failed))
         } else {

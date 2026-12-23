@@ -61,12 +61,14 @@ struct MediaRecording {
             reported = value
             progress(value)
         }
-        try read(luma: true, size: &size) { buffer, time in
-            try withPlane(buffer, luma: true) { plane in
-                let sample = try plane.sample(time: time)
+        do {
+            var sampler = MediaPlane.Sampler()
+            try read(luma: true, size: &size) { buffer, time in
+                let sample = try withPlane(buffer, luma: true) { try sampler.sample($0, time: time) }
                 try journal.append(stream.observe(sample: sample, isCancelled: MediaEngine.isCancelled))
+                report(0.58 * min(1, Double(time) / Double(duration)))
+                return .next
             }
-            report(0.58 * min(1, Double(time) / Double(duration)))
         }
         try autoreleasepool { try journal.append(stream.finish(isCancelled: MediaEngine.isCancelled)) }
         let width = Int(stream.width), height = Int(stream.height)
@@ -96,7 +98,12 @@ struct MediaRecording {
                 if current != nil { break }
                 current = try journal.next()
             }
+            if current == nil {
+                report(0.85)
+                return .replayed
+            }
             report(0.62 + 0.23 * min(1, Double(time) / Double(duration)))
+            return .next
         }
         guard current == nil else { throw ImportIssue.motion }
         try raster.close()
@@ -106,8 +113,10 @@ struct MediaRecording {
         return result
     }
 
+    private enum ReadAction { case next, replayed }
+
     private func read(luma: Bool, size: inout CGSize?,
-                      visit: (CVPixelBuffer, Int64) throws -> Void) throws {
+                      visit: (CVPixelBuffer, Int64) throws -> ReadAction) throws {
         try Task.checkCancellation()
         let reader = try AVAssetReader(asset: asset)
         let format = luma ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
@@ -125,8 +134,8 @@ struct MediaRecording {
         var end: Int64 = 0
         while true {
             try Task.checkCancellation()
-            let more = try autoreleasepool { () throws -> Bool in
-                guard let sample = output.copyNextSampleBuffer() else { return false }
+            let action = try autoreleasepool { () throws -> ReadAction? in
+                guard let sample = output.copyNextSampleBuffer() else { return nil }
                 let pts = sample.presentationTimeStamp
                 guard pts.isNumeric else { throw ImportIssue.unreadableVideo }
                 let start = first ?? pts
@@ -134,11 +143,11 @@ struct MediaRecording {
                 let elapsed = pts - start
                 let time = try Self.microseconds(elapsed)
                 let length = sample.duration
-                let stop = length.isNumeric && length > .zero ? elapsed + length : elapsed
-                end = max(end, try Self.microseconds(stop))
+                let stop = length.isNumeric && length > .zero ? try Self.microseconds(elapsed + length) : time
+                end = max(end, stop)
                 guard access.videoDuration(microseconds: end) == nil else { throw ImportIssue.duration }
                 guard time >= last else { throw ImportIssue.unreadableVideo }
-                if time == last { return true }
+                if time == last { return .next }
                 last = time
                 guard let buffer = sample.imageBuffer, CVPixelBufferGetPixelFormatType(buffer) == format else {
                     throw ImportIssue.unreadableVideo
@@ -148,17 +157,25 @@ struct MediaRecording {
                 let decoded = CGSize(width: width, height: height)
                 if let size, size != decoded { throw ImportIssue.unreadableVideo }
                 size = decoded
-                try visit(buffer, time)
-                return true
+                return try visit(buffer, time)
             }
-            if !more { break }
+            guard let action else { break }
+            // Only the color replay can finish early. Analysis already checked
+            // the full timeline, including any unused hold or return journey.
+            if !luma, action == .replayed {
+                try Task.checkCancellation()
+                guard reader.status == .reading || reader.status == .completed else {
+                    throw ImportIssue.unreadableVideo
+                }
+                return
+            }
         }
         guard reader.status == .completed, last > 0, end >= duration - 500_000 else {
             throw ImportIssue.unreadableVideo
         }
     }
 
-    private func withPlane(_ buffer: CVPixelBuffer, luma: Bool, body: (MediaPlane) throws -> Void) throws {
+    private func withPlane<T>(_ buffer: CVPixelBuffer, luma: Bool, body: (MediaPlane) throws -> T) throws -> T {
         guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
             throw ImportIssue.unreadableVideo
         }
@@ -167,7 +184,7 @@ struct MediaRecording {
         let base = luma ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer)
         let stride = luma ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
         guard let base, stride >= width * (luma ? 1 : 4) else { throw ImportIssue.unreadableVideo }
-        try body(MediaPlane(base, width: width, height: height, stride: stride, axes: axes, luma: luma))
+        return try body(MediaPlane(base, width: width, height: height, stride: stride, axes: axes, luma: luma))
     }
 }
 
@@ -280,10 +297,27 @@ private final class RecordingRows {
                 }
             }
         }
+        // The planner emits grid-sized patches. Merge adjacent full rows from
+        // the same frame before copying them in bounded strips.
+        var pending: Range<Int>?
         for patch in page.patches {
+            try Task.checkCancellation()
             let y = Int(patch.destinationY)
-            try copy(y..<(y + Int(patch.height)), x: Int(patch.x), count: Int(patch.width), alternateHalf: false)
+            let end = y + Int(patch.height)
+            let full = patch.x == 0 && Int(patch.width) == width
+            if full, let prior = pending, prior.upperBound == y {
+                pending = prior.lowerBound..<end
+                continue
+            }
+            if let pending { try copy(pending, x: 0, count: width, alternateHalf: false) }
+            if full {
+                pending = y..<end
+            } else {
+                pending = nil
+                try copy(y..<end, x: Int(patch.x), count: Int(patch.width), alternateHalf: false)
+            }
         }
+        if let pending { try copy(pending, x: 0, count: width, alternateHalf: false) }
         for fade in window.plan.fades {
             let start = Int(fade.startY), end = Int(fade.endY), middle = (start + end) / 2
             if page.sourceIndex == fade.afterSourceIndex {
@@ -297,16 +331,25 @@ private final class RecordingRows {
     func blend(_ window: RecordingWindow) throws {
         let live = Int(window.start)..<Int(window.end)
         let base = Int(window.origin - top)
+        // Partition the existing strip into two inputs and one scratch row.
+        let batch = (stripRows - 1) / 2
+        let other = buffer + batch * stride
+        let scratch = other + batch * stride
         for fade in window.plan.fades {
             let range = Int(fade.startY)..<Int(fade.endY)
-            for y in range.clamped(to: live) {
+            let rows = range.clamped(to: live)
+            for y in Swift.stride(from: rows.lowerBound, to: rows.upperBound, by: batch) {
                 try Task.checkCancellation()
+                let n = min(batch, rows.upperBound - y)
                 let offset = (base + y) * stride
-                try transfer(file, offset, buffer, stride, read: true)
-                try transfer(alternate, y * stride, buffer + stride, stride, read: true)
-                MediaCanvas.blendRow(buffer, other: buffer + stride, original: buffer + 2 * stride,
-                                     width: width, index: y - range.lowerBound, length: range.count)
-                try transfer(file, offset, buffer, stride)
+                try transfer(file, offset, buffer, n * stride, read: true)
+                try transfer(alternate, y * stride, other, n * stride, read: true)
+                for row in 0..<n {
+                    try Task.checkCancellation()
+                    MediaCanvas.blendRow(buffer + row * stride, other: other + row * stride, original: scratch,
+                                         width: width, index: y + row - range.lowerBound, length: range.count)
+                }
+                try transfer(file, offset, buffer, n * stride)
             }
         }
     }

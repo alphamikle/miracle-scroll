@@ -97,13 +97,37 @@ class RecordingSample @Throws(ImportFailure::class) constructor(
 
   internal fun displacementVotes(next: RecordingSample, limit: Int): IntArray {
     val votes = IntArray(limit * 2 + 1)
+    // A row needs two shared edges to vote. Index only eligible rows in
+    // sparse text and UI content; keep the linear scan for dense imagery.
+    val eligible = IntArray(height)
+    var count = 0
+    for (y in 0 until height - 2) {
+      if ((next.up[y] or next.down[y]).countOneBits() >= 2) eligible[count++] = y
+    }
+    val sparse = count * 3 < height * 2
+    var first = 0
+    var end = 0
     for (a in rows) {
       val p = up[a]
       val n = down[a]
-      for (b in max(0, a - limit)..min(height - 3, a + limit)) {
-        val shared = ((p and next.up[b]) or (n and next.down[b])).countOneBits()
+      val combined = p or n
+      if (combined.countOneBits() < 2) continue
+      val lo = max(0, a - limit)
+      val hi = min(height - 3, a + limit)
+      if (sparse) {
+        while (first < count && eligible[first] < lo) first++
+        while (end < count && eligible[end] <= hi) end++
+      } else {
+        first = lo
+        end = hi + 1
+      }
+      for (index in first until end) {
+        val b = if (sparse) eligible[index] else index
+        val u = next.up[b]
+        val d = next.down[b]
+        val shared = ((p and u) or (n and d)).countOneBits()
         if (shared < 2) continue
-        val total = ((p or n) or (next.up[b] or next.down[b])).countOneBits()
+        val total = (combined or u or d).countOneBits()
         if (shared * 5 >= total * 3) votes[a - b + limit] += min(12, shared) * shared / total + 1
       }
     }
@@ -117,13 +141,18 @@ class RecordingSample @Throws(ImportFailure::class) constructor(
 
   internal fun videoOffset(next: RecordingSample): Int? = match(next, revisit = false, video = true)
 
-  private fun match(next: RecordingSample, revisit: Boolean, video: Boolean): Int? {
+  // The short-overlap check uses the same exact histogram as the ordinary
+  // check. Keep it intact until the first check has ruled out a match.
+  internal fun screenshotOffset(next: RecordingSample, votes: IntArray): Int? =
+    match(next, revisit = false, video = false, histogram = votes)
+
+  private fun match(next: RecordingSample, revisit: Boolean, video: Boolean, histogram: IntArray? = null): Int? {
     if (width != next.width || height != next.height) throw ImportFailure()
     if (!revisit && identical(next)) return 0
     if (rows.size < 5) return null
     val limit = if (revisit) height / 3 else height * 2 / 3
     if (revisit && !plausibleRevisit(next, limit)) return null
-    val votes = displacementVotes(next, limit)
+    val votes = histogram?.copyOf() ?: displacementVotes(next, limit)
     // Re-score peaks in image space. Raw votes are biased toward zero (fixed
     // chrome) and aliases at the line spacing of text and repeated list items.
     val fits = ArrayList<Fit>()

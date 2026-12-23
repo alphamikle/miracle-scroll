@@ -12,6 +12,16 @@ The shared Kotlin module is in `core/src/commonMain`. It contains overlap and se
 
 In the free editions a session accepts five captured frames on Android, up to five screenshots per import or one recording of up to 5,000,000 microseconds. Compare each oriented source image's height in pixels to floor(3 × the display's longer dimension / 2). The limit is inclusive. Capture and automatic scrolling exist only on Android. Lifetime access also unlocks editing text, removing sections, scrolling video export and custom watermarks. Technical memory and codec constraints still apply. Community includes all features offline.
 
+## Import performance
+
+Time local imports from selection through publication. Include inspection, sorting, any fallback, pixel reconstruction, watermarking and PNG encoding. Exclude human review time. Compare release configurations with the same access tier and output settings on each phone. Compare decoded pixels rather than encoded bytes when checking different compression implementations.
+
+Automatic screenshot imports reuse work from the review step. Android validates the encoded PNG before reading cached pixels. iOS verifies the version of each privately staged file. Pixel caches use anonymous temporary files, capped at 192 MiB per batch and subject to free space checks. Manual reorder invalidates automatic analysis. Parallel screenshot matching retains the sequential graph order and checks conflicting joins.
+
+Android reads eligible unrotated YUV 4:2:0 frames directly through the ARM64 library built from `app/src/main/cpp`. The decoder keeps ownership of all image planes. Only immutable samples enter a bounded, ordered analysis queue. Rotated frames retain the Kotlin conversion path. Full-width windows without fades can write directly to the output raster. Crossfades and split patches retain ordered staging.
+
+Check `RecordingMatchingTest`, `RawScreenshotMatchingTest`, `ImportPngTest`, `FramePixelsTest` and the iOS `MediaTests` when changing the fast paths. Include transparency, interrupted imports, color conversion, duplicate pages and very tall outputs.
+
 ## Long recording imports
 
 Recording duration is an access rule. Unlocked imports have no application duration limit. A video still needs a continuous chain of identifiable overlapping frames. The per-frame decoder guard accepts up to 10,000,000 pixels with each dimension between 96 and 8192 pixels.
@@ -26,7 +36,7 @@ Regression suites include `RecordingStreamTest` in the shared module and Android
 
 ## Android
 
-Use JDK 17 and Android SDK 36. Set ANDROID_HOME and use the Gradle wrapper. Products share Gradle task names and output locations. Save each APK before switching products.
+Use JDK 17, Android SDK 36, NDK 28.2.13676358 and CMake 3.22.1. Set ANDROID_HOME and use the Gradle wrapper. Products share Gradle task names and output locations. Save each APK before switching products.
 
 ```sh
 ./gradlew :core:jvmTest :app:testDebugUnitTest :app:assembleRelease :app:lintVitalRelease

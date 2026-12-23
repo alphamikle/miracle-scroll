@@ -9,6 +9,11 @@ import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import java.nio.ByteBuffer
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /** Seek-free decoding. Input access units can be reordered, so only output PTS
  * are used to identify a frame. No persistent cache or temporary frames. */
@@ -38,8 +43,47 @@ internal class RecordingDecoder(
 
   private val planes = Array(3) { Plane() }
 
+  /** Keep the codec fed while matching the preceding immutable samples in
+   * order. No codec buffer crosses a thread boundary. Backpressure limits
+   * the queue to two frames, including the one being matched. */
+  fun analyze(
+    onFormat: (Long) -> Unit = {},
+    observe: (RecordingSample, Float) -> Unit
+  ) {
+    val worker = Executors.newSingleThreadExecutor()
+    val pending = ArrayDeque<Future<*>>()
+    fun awaitFirst() {
+      try {
+        pending.removeFirst().get()
+      } catch (error: ExecutionException) {
+        throw error.cause ?: error
+      }
+    }
+    try {
+      read({ _, _ -> true }, onFormat) { sample, fraction ->
+        if (pending.size == 2) awaitFirst()
+        pending.addLast(worker.submit { observe(sample, fraction) })
+      }
+      while (pending.isNotEmpty()) awaitFirst()
+    } finally {
+      // The journal and tracker are owned by the caller. Finish writing
+      // before a failed decoder is retried or its scratch files are closed.
+      worker.shutdownNow()
+      var interrupted = false
+      while (!worker.isTerminated) {
+        try {
+          worker.awaitTermination(1, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+          interrupted = true
+        }
+      }
+      if (interrupted) Thread.currentThread().interrupt()
+    }
+  }
+
   fun read(
     wanted: (Long, Long) -> Boolean,
+    onFormat: (Long) -> Unit = {},
     frame: (RecordingSample, Float) -> Unit
   ) {
     val extractor = MediaExtractor()
@@ -55,6 +99,7 @@ internal class RecordingDecoder(
         val duration = format.getLong(MediaFormat.KEY_DURATION, 0L)
         if (duration <= 0L) throw ImportFailure()
         access.recording(duration)
+        onFormat(duration)
         val rotation = format.getInteger(MediaFormat.KEY_ROTATION, 0)
         if (rotation !in listOf(0, 90, 180, 270)) throw ImportFailure()
         format.setInteger(MediaFormat.KEY_ROTATION, 0)
@@ -88,9 +133,11 @@ internal class RecordingDecoder(
     while (true) {
       checkActive()
       if (System.nanoTime() - idleSince > 10_000_000_000L) throw ImportFailure()
+      var fed = false
       if (!eos) {
-        val index = codec.dequeueInputBuffer(2_000)
+        val index = codec.dequeueInputBuffer(if (decoded == queued) 2_000 else 0)
         if (index >= 0) {
+          fed = true
           val buffer = requireNotNull(codec.getInputBuffer(index))
           val size = input.readSampleData(buffer, 0)
           if (size < 0) {
@@ -105,7 +152,7 @@ internal class RecordingDecoder(
           idleSince = System.nanoTime()
         }
       }
-      val out = codec.dequeueOutputBuffer(info, if (eos || queued > decoded + 4) 5_000 else 0)
+      val out = codec.dequeueOutputBuffer(info, if (eos) 5_000 else if (!fed) 500 else 0)
       if (out < 0) continue
       try {
         if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
@@ -118,7 +165,14 @@ internal class RecordingDecoder(
             val format = codec.getOutputFormat(out)
             requireNotNull(codec.getOutputImage(out)).use { image ->
               prepare(image, format, rotation)
-              frame(sample(time), ((time - firstUs).toFloat() / duration).coerceIn(0f, 1f))
+              try {
+                frame(sample(time), ((time - firstUs).toFloat() / duration).coerceIn(0f, 1f))
+              } finally {
+                source = null
+                lumaSlice = null
+                uSlice = null
+                vSlice = null
+              }
             }
           }
           if (previous != Long.MIN_VALUE && time > previous) frameInterval = time - previous
@@ -153,9 +207,32 @@ internal class RecordingDecoder(
     }
 
     operator fun get(x: Int, y: Int): Int = bytes[y * row + x * stride].toInt() and 255
+
+    fun sample(values: ByteArray, width: Int, height: Int, x0: Int, y0: Int, dx: Int, dy: Int) {
+      val offsets = IntArray(RECORDING_COLUMNS) {
+        ((2 * it + 1) * width / (2 * RECORDING_COLUMNS)) * (dx * stride + dy * row)
+      }
+      val step = dx * row - dy * stride
+      var base = y0 * row + x0 * stride
+      var index = 0
+      val data = bytes
+      repeat(height) {
+        for (offset in offsets) values[index++] = data[base + offset]
+        base += step
+      }
+    }
   }
 
   private var source: Image? = null
+  private class Slice(plane: Image.Plane) {
+    val data: ByteBuffer = plane.buffer.slice()
+    val row = plane.rowStride
+    val step = plane.pixelStride
+  }
+  private var lumaSlice: Slice? = null
+  private var uSlice: Slice? = null
+  private var vSlice: Slice? = null
+
   private var width = 0
   private var height = 0
   private var x0 = 0
@@ -183,27 +260,49 @@ internal class RecordingDecoder(
     full = format.getInteger(MediaFormat.KEY_COLOR_RANGE, 0) == MediaFormat.COLOR_RANGE_FULL
     hd = format.getInteger(MediaFormat.KEY_COLOR_STANDARD, 0) == MediaFormat.COLOR_STANDARD_BT709
     source = image
-    planes[0].copy(image.planes[0])
+    val luma = image.planes[0]
+    if (dx == 1 && luma.pixelStride == 1 && luma.buffer.isDirect) lumaSlice = Slice(luma)
+    else planes[0].copy(luma)
   }
 
   private fun sample(time: Long): RecordingSample {
     val values = ByteArray(height * RECORDING_COLUMNS)
-    for (y in 0 until height) {
-      for (i in 0 until RECORDING_COLUMNS) {
-        val x = (2 * i + 1) * width / (2 * RECORDING_COLUMNS)
-        values[y * RECORDING_COLUMNS + i] = planes[0][x0 + x * dx - y * dy, y0 + x * dy + y * dx].toByte()
-      }
-    }
+    val y = lumaSlice
+    if (y == null) planes[0].sample(values, width, height, x0, y0, dx, dy)
+    else if (!FramePixels.sample(y.data, y.row, x0, y0, width, height, values)) throw ImportFailure()
     return RecordingSample(time, width, height, values)
   }
 
   fun loadColor() {
     val data = requireNotNull(source).planes
+    if (lumaSlice != null) {
+      if (data[1].buffer.isDirect && data[2].buffer.isDirect) {
+        uSlice = Slice(data[1])
+        vSlice = Slice(data[2])
+        return
+      }
+      lumaSlice = null
+      planes[0].copy(data[0])
+    }
     planes[1].copy(data[1])
     planes[2].copy(data[2])
   }
 
   fun pixels(left: Int, top: Int, w: Int, h: Int, output: IntArray, offset: Int = 0) {
+    if (w == 0 || h == 0) return
+    val lumaPlane = lumaSlice
+    if (lumaPlane != null) {
+      val u = checkNotNull(uSlice)
+      val v = checkNotNull(vSlice)
+      for (row in 0 until h step STRIP_ROWS) {
+        checkActive()
+        if (!FramePixels.convert(lumaPlane.data, lumaPlane.row, u.data, u.row, u.step, v.data, v.row, v.step,
+            x0 + left, y0 + top + row, w, minOf(STRIP_ROWS, h - row), full, hd, output, offset + row * w)) {
+          throw ImportFailure()
+        }
+      }
+      return
+    }
     var i = offset
     val yScale = if (full) 256 else 298
     val yOffset = if (full) 0 else 16

@@ -8,6 +8,7 @@ import app.miraclescroll.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +69,11 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
   var initialized = false
     private set
 
+  // Closing the last handle to an unlinked raster can release many disk blocks.
+  private fun discard(cache: ScreenshotCache?) {
+    if (cache != null) Dispatchers.IO.asExecutor().execute { cache.close() }
+  }
+
   // A new share replaces an earlier selection, never appends to it. Protect an in-flight save.
   fun receive(request: ImportRequest?, recording: Boolean): Boolean {
     if (state.value.phase == ImportPhase.Checking) cancel()
@@ -78,6 +84,7 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
       mutable.value = old.copy(recording = if (old.sources.isEmpty()) recording else old.recording,
         phase = ImportPhase.Ready, error = ImportError(R.string.import_invalid))
     } else if (request.uris.isEmpty()) {
+      discard(old.order?.takeCache())
       mutable.value = ImportState(request.recording)
     } else {
       check(request, if (old.sources.isEmpty()) ImportState(request.recording) else old.copy(error = null))
@@ -93,10 +100,12 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
   }
 
   private fun check(request: ImportRequest, fallback: ImportState) {
+    discard(fallback.order?.takeCache())
     val validation = Validation(request, fallback)
     checking = validation
     mutable.value = ImportState(request.recording, phase = ImportPhase.Checking)
     work = viewModelScope.launch {
+      var pending: ScreenshotCache? = null
       try {
         val access = app.importAccess(if (request.recording) 0 else request.uris.size) { displayId }
         val checked = withContext(Dispatchers.IO) {
@@ -116,8 +125,10 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
         }
         val order = if (!request.recording && checked.size >= 2) {
           try {
+            val cache = ScreenshotCache()
+            pending = cache
             withContext(Dispatchers.Default) {
-              ScreenshotOrder.resolve(app, ScreenshotDates.suggested(checked).map { it.uri }, access, offerSections = true)
+              ScreenshotOrder.plan(app, ScreenshotDates.suggested(checked).map { it.uri }, access, cache, offerSections = true)
             }
           } catch (_: ImportFailure) { null }
         } else null
@@ -125,6 +136,10 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
         val result = if (checked.isEmpty() && fallback.sources.isNotEmpty()) fallback
           else ImportState(request.recording, order?.pages?.map(byUri::getValue) ?: checked, order)
         if (checking !== validation) return@launch
+        if (order != null) {
+          order.attach(checkNotNull(pending))
+          pending = null
+        }
         mutable.value = if (checked.size == request.uris.size) result
           else result.copy(error = ImportError(R.string.import_invalid))
       } catch (e: CancellationException) {
@@ -137,6 +152,7 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
       } catch (_: OutOfMemoryError) {
         if (checking === validation) mutable.value = fallback.copy(error = ImportError(R.string.import_failed))
       } finally {
+        discard(pending)
         if (checking === validation) checking = null
       }
     }
@@ -148,6 +164,7 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
     val list = old.sources.toMutableList()
     val index = list.indexOfFirst { it.uri == uri }
     if (index !in list.indices || index + offset !in list.indices) return
+    discard(old.order?.takeCache())
     val source = list.removeAt(index)
     if (offset != 0) list.add(index + offset, source)
     if (offset == 0 && !old.manual && list.size >= 2) {
@@ -210,6 +227,11 @@ internal class ImportModel(private val app: Application) : AndroidViewModel(app)
     task.invokeOnCompletion {
       if (task.isCancelled) attempt.finish(old)
     }
+  }
+
+  override fun onCleared() {
+    discard(state.value.order?.takeCache())
+    super.onCleared()
   }
 
   fun requestClose(): Boolean {

@@ -13,3 +13,5 @@ keystore.properties
 DerivedData/
 xcuserdata/
 *.xcuserstate
+
+.cxx/

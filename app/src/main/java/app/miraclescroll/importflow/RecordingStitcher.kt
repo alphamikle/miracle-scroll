@@ -90,11 +90,8 @@ internal object RecordingStitcher {
         val heap = Runtime.getRuntime().maxMemory()
         val track = RecordingTrack(minOf(32L shl 20, heap / 10), check)
         // During a flick a single intermediate frame may be the only overlap.
-        decoder.read({ _, remainingUs ->
-          // Duration only selects the implementation. RecordingDecoder checks
-          // the entitlement independently on every pass and decoded timestamp.
-          if (bitmapBudget != null && remainingUs > 10_000_000L) throw NeedsStream()
-          true
+        decoder.analyze({ duration ->
+          if (bitmapBudget != null && duration > 10_000_000L) throw NeedsStream()
         }) { sample, fraction ->
           try {
             track.observe(sample)

@@ -49,21 +49,25 @@ object ScreenshotGraph {
     val coordinates = arrayOfNulls<Int>(sketches.size)
     coordinates[0] = 0
     val body = StitchBody(0, sketches.first().rows.size)
-    fun measure(i: Int, j: Int): Int? {
+    fun compare(i: Int, j: Int, poll: () -> Unit): Pair<Int, Boolean>? {
       val a = sketches[i]
       val b = sketches[j]
-      val forward = PanelOverlap.displacement(a.rows, b.rows, body, check)
-      val reverse = PanelOverlap.displacement(b.rows, a.rows, body, check)
-      val ordinary = when {
-        forward != null && reverse == null -> forward
-        reverse != null && forward == null -> -reverse
-        else -> a.sample.offset(b.sample)
-      }
-      if (ordinary != null && ordinary != 0) return ordinary
-      return ScreenshotOverlap.displacement(a.sample, b.sample, check)?.also {
-        shortEdges += minOf(i, j) to maxOf(i, j)
-      }
+      val forward = PanelOverlap.displacement(a.rows, b.rows, body, poll)
+      val reverse = PanelOverlap.displacement(b.rows, a.rows, body, poll)
+      if (forward != null && reverse == null) return forward to false
+      if (reverse != null && forward == null) return -reverse to false
+      val votes = a.sample.displacementVotes(b.sample, first.height * 2 / 3)
+      val ordinary = a.sample.screenshotOffset(b.sample, votes)
+      if (ordinary != null && ordinary != 0) return ordinary to false
+      return ScreenshotOverlap.displacement(a.sample, b.sample, poll, votes)?.let { it to true }
     }
+
+    fun record(i: Int, j: Int, edge: Pair<Int, Boolean>?): Int? {
+      if (edge?.second == true) shortEdges += minOf(i, j) to maxOf(i, j)
+      return edge?.first
+    }
+
+    fun measure(i: Int, j: Int): Int? = record(i, j, compare(i, j, check))
 
     if (manualOrder) {
       // Only adjacent joins establish the supplied path. A match elsewhere
@@ -82,16 +86,30 @@ object ScreenshotGraph {
       while (queue.isNotEmpty()) {
         val i = queue.removeFirst()
         visited[i] = true
-        for (j in sketches.indices) {
-          if (visited[j]) continue
+        val candidates = sketches.indices.filterNot { visited[it] }
+        // Complete a small batch before the next cancellation check. Process
+        // results in exactly the sequential order, including contradictory cycles.
+        for (batch in candidates.chunked(8)) {
           check()
-          val delta = measure(i, j) ?: continue
-          val position = coordinate(coordinates[i]!!.toLong() + delta)
-          val existing = coordinates[j]
-          if (existing == null) {
-            coordinates[j] = position
-            queue.add(j)
-          } else if (abs(position.toLong() - existing) > 1) throw ImportFailure()
+          val results = arrayOfNulls<Result<Pair<Int, Boolean>?>>(batch.size)
+          if (batch.size >= 3 && first.height in 256..8192) {
+            compareInParallel(batch.size) { k ->
+              results[k] = runCatching { compare(i, batch[k]) {} }
+            }
+          } else {
+            for (k in batch.indices) results[k] = Result.success(compare(i, batch[k], check))
+          }
+          for (k in batch.indices) {
+            check()
+            val j = batch[k]
+            val delta = record(i, j, results[k]!!.getOrThrow()) ?: continue
+            val position = coordinate(coordinates[i]!!.toLong() + delta)
+            val existing = coordinates[j]
+            if (existing == null) {
+              coordinates[j] = position
+              queue.add(j)
+            } else if (abs(position.toLong() - existing) > 1) throw ImportFailure()
+          }
         }
         progress(++done / sketches.size.toFloat())
       }

@@ -87,7 +87,14 @@ enum LocalLibrary {
 
     static func stage(_ image: CGImage, access: AccessPolicy, in directory: URL = folder, preview: Bool = false) async throws -> Pending {
         try Task.checkCancellation()
+        // Import previews use a single compression pass for the PNG and the
+        // editable original. Editor exports retain their existing encoder.
+        if preview, let staged = try stageOpaqueScreenshot(image, access: access, in: directory) {
+            return staged
+        }
+        try Task.checkCancellation()
         let output = try Watermarks.render(image, access: access)
+        guard canLoadUntiled(width: output.width, height: output.height) else { throw ImportIssue.tooLarge }
         var pending = try Pending(in: directory, width: output.width, height: output.height)
         if preview { pending.preview = overview(output) }
         do {
@@ -136,6 +143,10 @@ enum LocalLibrary {
         url.deletingPathExtension().appendingPathExtension("tiles")
     }
 
+    static func canLoadUntiled(width: Int, height: Int) -> Bool {
+        width > 0 && height > 0 && width <= (56 << 20) / height
+    }
+
     static func needsTiles(width: Int, height: Int) -> Bool {
         height <= 0 || height > 32768 || width > (48 << 20) / height
     }
@@ -165,7 +176,7 @@ enum LocalLibrary {
         if needsTiles(width: width, height: height) {
             // Legacy screenshots can be taller than 32K. Allow the old 48 MP
             // canvas plus up to 8 MP for the two watermark bands.
-            guard width <= (56 << 20) / height,
+            guard canLoadUntiled(width: width, height: height),
                   !FileManager.default.fileExists(atPath: tiles(url).path),
                   (try? hasTileMarker(url)) == false else { return nil }
         }
