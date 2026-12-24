@@ -61,6 +61,8 @@
 		EDEC72B57FF4160818415DC5 /* TextArea.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74AD61CB13FC1D12A376745 /* TextArea.swift */; };
 		EEA12E84C8CFB29D0ACDC19D /* TextPatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74C5FE0144D5E4FD2E62F26 /* TextPatch.swift */; };
 		F0EBCAAD8A58E29C80209CE0 /* MiracleScroll.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2F181BAE8D0FEFCFC4E41B /* MiracleScroll.swift */; };
+		F3A4B5C6D7E8F9A0B1C2D3E4 /* PrivacyScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6D7E8F9A0B1C2 /* PrivacyScanner.swift */; };
+		A4B5C6D7E8F9A0B1C2D3E4F5 /* TileEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2F3A4B5C6D7E8F9A0B1C2D3 /* TileEditing.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -157,6 +159,8 @@
 		F37E065385B36DCABEE93D70 /* ImportShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ImportShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA27745C270157777C5CF1F3 /* ScrollMovie.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ScrollMovie.swift; path = Sources/Export/ScrollMovie.swift; sourceTree = "<group>"; };
 		FA7CBDD3B345F95717B1EB4E /* ConversionScene.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ConversionScene.swift; path = Sources/ConversionScene.swift; sourceTree = "<group>"; };
+		D1E2F3A4B5C6D7E8F9A0B1C2 /* PrivacyScanner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PrivacyScanner.swift; path = Sources/Editor/PrivacyScanner.swift; sourceTree = "<group>"; };
+		E2F3A4B5C6D7E8F9A0B1C2D3 /* TileEditing.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TileEditing.swift; path = Sources/Editor/TileEditing.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -211,6 +215,8 @@
 				E93F7D811FEFA2176D2A84FA /* EditorPixels.swift */,
 				3E9F4E97CD99E254F8DDD4CE /* EditorSession.swift */,
 				C8ACF47F38C8733013EE39A6 /* ImageEditor.swift */,
+				D1E2F3A4B5C6D7E8F9A0B1C2 /* PrivacyScanner.swift */,
+				E2F3A4B5C6D7E8F9A0B1C2D3 /* TileEditing.swift */,
 				FA27745C270157777C5CF1F3 /* ScrollMovie.swift */,
 				7A9C20849E1BCEC110A45AEE /* VideoStudio.swift */,
 				1EF10BE3A6F5E8400E868E80 /* WatermarkSettings.swift */,
@@ -500,6 +506,8 @@
 				DD81F5A6FE015260C998096E /* EditorPixels.swift in Sources */,
 				408D3C04B3A339BB3C7AF319 /* EditorSession.swift in Sources */,
 				037F3DBFA1E390FC3AA48B04 /* ImageEditor.swift in Sources */,
+				F3A4B5C6D7E8F9A0B1C2D3E4 /* PrivacyScanner.swift in Sources */,
+				A4B5C6D7E8F9A0B1C2D3E4F5 /* TileEditing.swift in Sources */,
 				43F8F0C0A76DDB333465B6F9 /* ScrollMovie.swift in Sources */,
 				2145C8BD0B009E896B23C817 /* VideoStudio.swift in Sources */,
 				84BD1267DE495C5D36982D36 /* WatermarkSettings.swift in Sources */,

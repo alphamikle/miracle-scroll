@@ -62,6 +62,7 @@ class EditorActivity : ComponentActivity() {
     private const val STATE_CONFIRM_DISCARD = "confirm_discard"
     private const val STATE_REVIEW_CUTOUTS = "review_cutouts"
     private const val STATE_TEXT_SESSION = "text_edit_session"
+    private const val STATE_OBJECT_SESSION = "object_editor_session"
     private const val TEXT_ACCESS_LOST = "premium_unavailable"
 
     /** [focusRow] and [focusColumn] are zero-based coordinates in the untrimmed source PNG. */
@@ -82,6 +83,7 @@ class EditorActivity : ComponentActivity() {
   private lateinit var premiumNotice: EditorPremiumNotice
   private lateinit var cutoutControls: CutoutControls
   private lateinit var textController: InlineTextController
+  private lateinit var objectControls: EditorObjectControls
   private val export by lazy { findViewById<android.widget.ImageButton>(R.id.btnExportEditor) }
   private val dimensions by lazy { findViewById<TextView>(R.id.cropDimensions) }
   private val emptyMessage by lazy { findViewById<TextView>(R.id.cropEmptyMessage) }
@@ -94,8 +96,9 @@ class EditorActivity : ComponentActivity() {
   private var reviewDialog: AlertDialog? = null
   private var openFailedDialog: AlertDialog? = null
   private var lostTextChanges = false
+  private var lostObjectChanges = false
   private val textReviewRequired get() = lostTextChanges || session.textState.requiresReview
-  private val reviewRequired get() = textReviewRequired || session.cutoutReviewRequired
+  private val reviewRequired get() = textReviewRequired || session.cutoutReviewRequired || lostObjectChanges
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -123,6 +126,8 @@ class EditorActivity : ComponentActivity() {
     watermark = source == null && (intent.getBooleanExtra(EXTRA_APPLY_WATERMARK, false) ||
       EditorCaptureSource.fromHandoff(this, File(requireNotNull(path))) != null)
     restoredCrop = savedInstanceState?.getBundle("crop")
+    val marker = savedInstanceState?.getString(STATE_OBJECT_SESSION)
+    lostObjectChanges = marker != null && marker != session.editor.sessionId
     val textMarker = savedInstanceState?.getString(STATE_TEXT_SESSION)
     if (textMarker == TEXT_ACCESS_LOST) session.textState.requiresReview = true
     else lostTextChanges = textMarker != null && textMarker != session.textSession
@@ -134,7 +139,8 @@ class EditorActivity : ComponentActivity() {
 
     premiumNotice = EditorPremiumNotice(this, premium)
     cutoutControls = CutoutControls(this, crop, premium, premiumNotice)
-    textController = InlineTextController(this, crop, session, premiumNotice)
+    textController = InlineTextController(this, crop, session, premiumNotice, ::updateControls, ::stepHistory)
+    objectControls = EditorObjectControls(this, crop, session, ::updateControls, ::stepHistory)
     bindActions()
     setBusy(true, R.string.crop_loading)
     if (source != null) session.openGallery(source) else session.open(File(requireNotNull(path)))
@@ -157,7 +163,8 @@ class EditorActivity : ComponentActivity() {
     findViewById<View>(R.id.btnCloseEditor).setOnClickListener { requestClose() }
     onBackPressedDispatcher.addCallback(this) {
       val dialog = discardDialog
-      if (dialog?.isShowing == true) dialog.cancel() else if (!textController.back()) requestClose()
+      if (dialog?.isShowing == true) dialog.cancel()
+      else if (!textController.back() && !objectControls.back()) requestClose()
     }
     findViewById<android.widget.ImageButton>(R.id.btnCloseEditor).setColorFilter(getColor(R.color.palette_text))
     export.setColorFilter(getColor(R.color.palette_ink))
@@ -171,7 +178,7 @@ class EditorActivity : ComponentActivity() {
         reviewIfNeeded()
         return@setOnClickListener
       }
-      if (!textController.finishEditing()) return@setOnClickListener
+      if (!textController.finishEditing() || !objectControls.finishEditing()) return@setOnClickListener
       crop.getCrop()?.let { session.export(it, watermark) }
     }
     val detailProgress = findViewById<ContentLoadingProgressBar>(R.id.cropDetailProgress)
@@ -184,7 +191,17 @@ class EditorActivity : ComponentActivity() {
     // Relayout after the finger lifts. Wrapping a live row count must not move the canvas
     // underneath a held handle. Rendering, native row selection and export state still update.
     crop.onSelectionDragChanged = findViewById<ViewGroup>(R.id.cropRoot)::suppressLayout
+    crop.onGeometryCommit = { before, after ->
+      session.cropHistory.record(before, after)
+      session.history.record(EditorChange.CROP)
+      objectControls.historyChanged()
+    }
     crop.onCutoutsCleared = { session.cutoutReviewRequired = true }
+    crop.onCutoutAccessRevoked = {
+      session.cropHistory.clear()
+      session.history.forget(EditorChange.CROP)
+      objectControls.historyChanged()
+    }
     crop.onControlsChanged = {
       if (crop.selection != null) session.hasCutouts = crop.cutouts.isNotEmpty()
       updateControls()
@@ -198,6 +215,8 @@ class EditorActivity : ComponentActivity() {
     outState.putBundle("crop", if (boundImage != null) crop.saveCropState() else restoredCrop)
     outState.putBoolean("hint", showHint)
     outState.putBoolean(STATE_CONFIRM_DISCARD, restoreDiscardDialog || discardDialog?.isShowing == true)
+    if (lostObjectChanges) outState.putString(STATE_OBJECT_SESSION, "")
+    else if (session.editor.objects.items.isNotEmpty()) outState.putString(STATE_OBJECT_SESSION, session.editor.sessionId)
     // Never serialize screenshot text, drafts or patches into Android saved state.
     // A recreated process must not silently export the original wording.
     if (session.textState.requiresReview) outState.putString(STATE_TEXT_SESSION, TEXT_ACCESS_LOST)
@@ -208,6 +227,7 @@ class EditorActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
+    if (::objectControls.isInitialized) objectControls.destroy()
     if (::textController.isInitialized) textController.destroy()
     reviewDialog?.dismiss()
     openFailedDialog?.dismiss()
@@ -268,10 +288,12 @@ class EditorActivity : ComponentActivity() {
       discardDialog?.isShowing == true) return
     val reviewingText = textReviewRequired
     val reviewingCutouts = session.cutoutReviewRequired
+    val reviewingObjects = lostObjectChanges
     val messages = buildList {
       if (reviewingText) add(getString(if (session.textState.requiresReview)
         R.string.text_premium_access_changed else R.string.text_restore_message))
       if (reviewingCutouts) add(getString(R.string.crop_cutout_access_changed))
+      if (reviewingObjects) add("The editor restarted and could not restore its objects or privacy regions. Review the image and restore any redactions before saving.")
     }
     premiumNotice.dismiss()
     reviewDialog = MaterialAlertDialogBuilder(this)
@@ -286,6 +308,7 @@ class EditorActivity : ComponentActivity() {
           session.textState.requiresReview = false
         }
         if (reviewingCutouts) session.cutoutReviewRequired = false
+        if (reviewingObjects) lostObjectChanges = false
         syncEditAccess()
         updateControls()
       }
@@ -335,6 +358,7 @@ class EditorActivity : ComponentActivity() {
             saved = restoredCrop, focusColumn = coordinate(EXTRA_FOCUS_COLUMN)
           )
           textController.bind(state.image)
+          objectControls.bind(state.image, showHint)
           restoredCrop = null
           if (showHint) getPreferences(MODE_PRIVATE).edit().putBoolean("seen_crop_hint", true).apply()
         }
@@ -388,14 +412,28 @@ class EditorActivity : ComponentActivity() {
     cutoutControls.update(enabled, cutouts)
     val empty = selection?.keptHeight == 0
     textController.setEnabled(enabled && !empty)
+    if (::objectControls.isInitialized) objectControls.setEnabled(enabled && !empty, crop.onTextTap != null)
     premiumNotice.update()
     emptyMessage.isVisible = empty
-    export.isEnabled = enabled && !empty
+    export.isEnabled = enabled && !empty && session.editor.scan.value !is EditorScanStatus.Scanning
     export.alpha = if (export.isEnabled) 1f else .38f
-    export.stateDescription = if (empty) emptyMessage.text else null
+    export.stateDescription = when {
+      empty -> emptyMessage.text
+      session.editor.scan.value is EditorScanStatus.Scanning -> "Privacy scan in progress"
+      else -> null
+    }
     if (selection != null) dimensions.text = getString(
       R.string.crop_output_size, selection.width, selection.outputHeight
     )
+  }
+
+  private fun stepHistory(undo: Boolean): Boolean {
+    if (!crop.isEnabled || reviewRequired || !session.stepHistory(undo, crop::applyGeometry)) return false
+    session.editor.reviewAfterHistory()
+    crop.invalidate()
+    textController.historyChanged()
+    objectControls.historyChanged()
+    return true
   }
 
   private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
@@ -421,7 +459,20 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
   private val mutableState = MutableStateFlow<State>(State.Loading)
   val state = mutableState.asStateFlow()
   val premium = PremiumManager.isPremium
-  val document = TextDocument()
+  val history = EditorHistory()
+  val cropHistory = EditorCropHistory()
+  val document = TextDocument().apply { onCommit = { history.record(EditorChange.TEXT, it) } }
+  val editor = EditorToolState(EditorObjects().apply { onCommit = { history.record(EditorChange.OBJECT) } })
+  fun textEditsAllowed(): Boolean = PremiumManager.access.canEditText
+  fun scan(image: LongScreenshotCropView.Image) {
+    val current = mutableState.value as? State.Editing ?: return
+    if (current.image !== image || current.exporting) return
+    val text = if (textEditsAllowed()) document.edits else emptyList()
+    // Read the composed document beneath the privacy layer so an existing mask cannot hide a match.
+    val visible = editor.objects.items.filterNot { it.tool.isRegion }
+    val plan = if (text.isEmpty() && visible.isEmpty()) null else EditorRenderPlan(image.width, image.height, text, visible)
+    editor.scan(getApplication<Application>(), image, viewModelScope, plan)
+  }
   val textState = InlineTextState()
   val textSession = java.util.UUID.randomUUID().toString()
   private var opened = false
@@ -441,6 +492,28 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
     }
   }
 
+  fun stepHistory(undo: Boolean, applyCrop: (EditorCropSnapshot) -> Boolean): Boolean =
+    history.step(undo) { change ->
+      when (change) {
+        EditorChange.CROP -> cropHistory.step(undo, applyCrop)
+        EditorChange.OBJECT -> {
+          val objects = editor.objects
+          val available = if (undo) objects.canUndo else objects.canRedo
+          if (available) {
+            if (undo) objects.undo() else objects.redo()
+          }
+          available
+        }
+        EditorChange.TEXT -> {
+          val available = textEditsAllowed() && if (undo) document.canUndo else document.canRedo
+          if (available) {
+            if (undo) document.undo() else document.redo()
+          }
+          available
+        }
+      }
+    }
+
   fun syncPremiumAccess() {
     val access = PremiumManager.access
     if (!access.canCut && hasCutouts) cutoutReviewRequired = true
@@ -455,6 +528,7 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
     textState.draft = null
     textState.target = null
     document.clear()
+    history.forget(EditorChange.TEXT)
   }
 
   fun premiumAccess(): () -> Boolean = accessGuard { it.canEditText }
@@ -536,6 +610,7 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
   }
 
   fun discard() {
+    editor.cancelScan()
     val source = liveSource ?: return
     val pending = opening
     // Wait for a pending retention operation so it cannot recreate a discarded source.
@@ -560,8 +635,10 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
   fun export(crop: LongScreenshotCropView.Crop, watermark: Boolean) {
     val current = mutableState.value as? State.Editing ?: return
     syncPremiumAccess()
-    if (current.exporting || current.result != null || textState.requiresReview || cutoutReviewRequired) return
+    if (current.exporting || current.result != null || textState.requiresReview || cutoutReviewRequired ||
+      editor.scan.value is EditorScanStatus.Scanning) return
     val edits = document.edits
+    val objects = editor.objects.items
     val stillGranted = premiumAccess()
     val canCut = accessGuard { it.canCut }
     mutableState.value = current.copy(exporting = true)
@@ -582,7 +659,9 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
       val result = try {
         readBitmap("export crop") {
           checkActive()
-          val saved = if (current.image.streamed) {
+          val saved = if (objects.isNotEmpty()) {
+            crop.exportObjects(context, edits, objects, watermark || liveSource != null, checkActive)
+          } else if (current.image.streamed) {
             // Gallery inputs already contain their watermark.
             check(!watermark && liveSource == null)
             crop.exportRows(context, edits, checkActive)
@@ -591,7 +670,9 @@ internal class CropEditorSession(application: Application) : AndroidViewModel(ap
           }
           saved?.also { result ->
             if (result is FinalImageExporter.Result.Saved) {
-              if (stillGranted()) document.saveMetadata(context, current.image, crop.rows, edits, result, stillGranted)
+              if (objects.isEmpty() && stillGranted()) {
+                document.saveMetadata(context, current.image, crop.rows, edits, result, stillGranted)
+              }
               liveSource?.remove()
             }
           }

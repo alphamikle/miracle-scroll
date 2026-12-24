@@ -5,6 +5,9 @@ import android.graphics.Rect
 import android.text.Layout
 import android.text.TextPaint
 
+/** Source-pixel bounds for one UTF-16 substring of [TextRegion.text]. */
+internal data class TextGlyph(val start: Int, val end: Int, val bounds: Rect)
+
 /** All coordinates are native source pixels. Rectangles are immutable once published. */
 internal data class TextRegion(
   val text: String,
@@ -15,11 +18,13 @@ internal data class TextRegion(
   val lines: List<Rect> = emptyList(),
   val color: Int? = null,
   val captured: Boolean = false,
-  val maxLines: Int = -1
+  val maxLines: Int = -1,
+  val glyphs: List<TextGlyph> = emptyList()
 ) {
   fun translated(dx: Int, dy: Int): TextRegion {
     fun Rect.shifted() = Rect(this).apply { offset(dx, dy) }
-    return copy(bounds = bounds.shifted(), lines = lines.map { it.shifted() })
+    return copy(bounds = bounds.shifted(), lines = lines.map { it.shifted() },
+      glyphs = glyphs.map { it.copy(bounds = it.bounds.shifted()) })
   }
 }
 

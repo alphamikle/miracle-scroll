@@ -112,6 +112,13 @@ class LongScreenshotCropView @JvmOverloads constructor(
         check(cutoutAccess?.get() != false)
       }
 
+    fun exportObjects(
+      context: Context, edits: List<TextEdit>, objects: List<EditorObject>, watermark: Boolean, checkActive: () -> Unit
+    ): FinalImageExporter.Result? = exportEditedRows(context, image, rows, edits, objects, watermark) {
+      checkActive()
+      check(cutoutAccess?.get() != false)
+    }
+
     constructor(image: Image, top: Int, bottom: Int) : this(image, listOf(CropRows(top, bottom)))
 
     fun <T> withBitmap(export: (Bitmap) -> T): T? = withBitmap({}, export)
@@ -144,10 +151,51 @@ class LongScreenshotCropView @JvmOverloads constructor(
   }
 
   internal var onCutoutsCleared: (() -> Unit)? = null
+  internal var onCutoutAccessRevoked: (() -> Unit)? = null
+  internal var onGeometryCommit: ((EditorCropSnapshot, EditorCropSnapshot) -> Unit)? = null
+  private var geometryBeforeDrag: EditorCropSnapshot? = null
+
   internal var onControlsChanged: (() -> Unit)? = null
   internal var onSelectionDragChanged: ((Boolean) -> Unit)? = null
   internal var onDetailStatus: ((CropTileLayer.Status) -> Unit)? = null
   internal var textLayer: TextToolLayer? = null
+  internal var editorInteraction: EditorInteraction? = null
+  internal var editorEdits: (() -> List<TextEdit>)? = null
+  internal var onRasterStatus: ((EditorRasterPreview.Status) -> Unit)? = null
+  private var rasterPreview: EditorRasterPreview? = null
+  private var renderPlan: EditorRenderPlan? = null
+  private var editorVisible = Rect()
+  private var editorPointer = false
+  private var editorMultitouch = false
+  private var editorDown = EditorPoint(0f, 0f)
+  private var editorCursor: EditorPoint? = null
+
+  internal fun editorModeChanged() {
+    endDrag()
+    pendingBadge = null
+    val active = editorInteraction?.isActive == true
+    contentDescription = when {
+      active -> "Image editor canvas"
+      onTextTap != null -> context.getString(R.string.text_tool_canvas)
+      else -> context.getString(R.string.crop_canvas)
+    }
+    invalidate()
+  }
+
+  internal fun centerOn(point: EditorPoint) {
+    if (zoom == Zoom.WHOLE) {
+      zoom = Zoom.FIT_WIDTH
+      applyZoomToSize()
+    }
+    centerX = point.x.toDouble()
+    centerY = point.y.toDouble()
+    updateViewport()
+  }
+
+  internal fun editorScale(): Float = scale.toFloat()
+
+  internal fun retryEditorRaster() = rasterPreview?.retry()
+
   internal var onTextTap: ((Double, Double) -> Unit)? = null
     set(value) {
       if ((field == null) != (value == null)) {
@@ -215,9 +263,15 @@ class LongScreenshotCropView @JvmOverloads constructor(
   private var drag: Drag? = null
     set(value) {
       val wasActive = field != null
+      val nowActive = value != null
       if (field?.locked != null) invalidate()
+      if (!wasActive && nowActive) geometryBeforeDrag = editorCropSnapshot()
       field = value
-      if (wasActive != (value != null)) onSelectionDragChanged?.invoke(value != null)
+      if (wasActive != nowActive) onSelectionDragChanged?.invoke(nowActive)
+      if (wasActive && !nowActive) {
+        geometryBeforeDrag?.let(::recordGeometry)
+        geometryBeforeDrag = null
+      }
     }
   private val loupe = CropLoupe(this)
   private val badges = CanvasBadges(this)
@@ -360,24 +414,31 @@ class LongScreenshotCropView @JvmOverloads constructor(
     if (enabled == (cutoutAccess != null)) return
     cutoutAccess?.set(false)
     cutoutAccess = if (enabled) AtomicBoolean(true) else null
-    if (!enabled && cutouts.isNotEmpty()) {
+    if (!enabled) {
       endDrag()
-      cutouts = emptyList()
-      selectedCutoutId = null
-      onCutoutsCleared?.invoke()
-      cropChanged()
-    } else onControlsChanged?.invoke()
+      onCutoutAccessRevoked?.invoke()
+      if (cutouts.isNotEmpty()) {
+        cutouts = emptyList()
+        selectedCutoutId = null
+        onCutoutsCleared?.invoke()
+        cropChanged()
+        return
+      }
+    }
+    onControlsChanged?.invoke()
   }
 
   internal fun addCutout(): Boolean {
     if (cutoutAccess == null || image == null) return false
     val slot = (0 until CutoutGeometry.MAX_CUTOUTS).firstOrNull { id -> cutouts.none { it.id == id } } ?: return false
     endDrag()
+    val before = editorCropSnapshot()
     val cut = placeCutout(slot)
     cutouts = cutouts + cut
     selectedCutoutId = slot
     selectedEdge = Edge.TOP
     cropChanged(reveal = true)
+    recordGeometry(before)
     return true
   }
 
@@ -410,9 +471,11 @@ class LongScreenshotCropView @JvmOverloads constructor(
     val id = selectedCutoutId ?: return false
     if (cutoutAccess == null) return false
     endDrag()
+    val before = editorCropSnapshot()
     cutouts = cutouts.filterNot { it.id == id }
     selectedCutoutId = null
     cropChanged()
+    recordGeometry(before)
     return true
   }
 
@@ -470,11 +533,13 @@ class LongScreenshotCropView @JvmOverloads constructor(
   internal fun resetCrop() {
     val source = image ?: return
     endDrag()
+    val before = editorCropSnapshot()
     cropTop = 0
     cropBottom = source.height
     cutouts = emptyList()
     selectedCutoutId = null
     cropChanged(reveal = true)
+    recordGeometry(before)
   }
 
   internal fun retryDetails() = details?.retry()
@@ -482,6 +547,7 @@ class LongScreenshotCropView @JvmOverloads constructor(
   private fun moveBoundary(row: Int, reveal: Boolean): Boolean {
     val cut = selectedCutout
     if (row == boundaryRow(cut, selectedEdge)) return false
+    val before = editorCropSnapshot().takeIf { drag == null }
     if (cut == null) {
       if (selectedEdge == Edge.TOP) cropTop = row else cropBottom = row
     } else {
@@ -489,6 +555,25 @@ class LongScreenshotCropView @JvmOverloads constructor(
       replaceCutout(if (selectedEdge == Edge.TOP) cut.copy(top = row) else cut.copy(bottom = row))
     }
     cropChanged(reveal)
+    before?.let(::recordGeometry)
+    return true
+  }
+
+  private fun editorCropSnapshot() = EditorCropSnapshot(cropTop, cropBottom, cutouts, selectedCutoutId, selectedEdge)
+
+  private fun recordGeometry(before: EditorCropSnapshot) {
+    val after = editorCropSnapshot()
+    if (!before.samePixels(after)) onGeometryCommit?.invoke(before, after)
+  }
+
+  internal fun applyGeometry(snapshot: EditorCropSnapshot): Boolean {
+    if (image == null || drag != null || (snapshot.cutouts.isNotEmpty() && cutoutAccess == null)) return false
+    cropTop = snapshot.top
+    cropBottom = snapshot.bottom
+    cutouts = snapshot.cutouts
+    selectedCutoutId = snapshot.cutoutId
+    selectedEdge = snapshot.edge
+    cropChanged(reveal = onTextTap == null && editorInteraction?.isActive != true)
     return true
   }
 
@@ -527,12 +612,20 @@ class LongScreenshotCropView @JvmOverloads constructor(
     magnifier = null
     details?.close()
     details = null
+    rasterPreview?.close()
+    rasterPreview = null
+    renderPlan = null
     super.onDetachedFromWindow()
   }
 
   private fun startDetails() {
     val source = image ?: return
     details = CropTileLayer(source, ::postInvalidateOnAnimation) { onDetailStatus?.invoke(it) }
+    rasterPreview?.close()
+    rasterPreview = EditorRasterPreview(source, ::postInvalidateOnAnimation) { status ->
+      post { if (isAttachedToWindow) onRasterStatus?.invoke(status) }
+    }
+    renderPlan = null
   }
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -598,6 +691,7 @@ class LongScreenshotCropView @JvmOverloads constructor(
       ceil((width - left) / scale).toInt().coerceIn(0, source.width),
       ceil((height - top) / scale).toInt().coerceIn(0, source.height)
     )
+    editorVisible = visible
     details?.update(visible, scale, null)
     positionTextEditor()
     invalidate()
@@ -667,6 +761,19 @@ class LongScreenshotCropView @JvmOverloads constructor(
       clipOutRect(imageRect)
       magnifier?.draw(this, active?.let { cutoutColor(it.id) } ?: lightInk, removedAbove)
     }
+    val interaction = editorInteraction
+    val committed = interaction?.document?.items.orEmpty()
+    val edits = editorEdits?.invoke().orEmpty()
+    if (renderPlan?.objects !== committed || renderPlan?.edits !== edits) {
+      renderPlan = EditorRenderPlan(source.width, source.height, edits, committed)
+    }
+    val plan = renderPlan?.takeIf { it.rasterRegions.isNotEmpty() }
+    rasterPreview?.update(editorVisible, plan)
+    val items = interaction?.items.orEmpty()
+    // Native preview tiles replace exactly their composited pixels, including translucent pixels.
+    val sceneLayer = if (rasterPreview?.hasTiles == true && items.isNotEmpty()) {
+      canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+    } else -1
     // At native zoom a missing tile stays on the neutral canvas until its original pixels arrive.
     if (source.previewSample == 1 || scale < 1.0) {
       bitmapPaint.isFilterBitmap = scale < 1.0
@@ -674,6 +781,14 @@ class LongScreenshotCropView @JvmOverloads constructor(
     }
     details?.draw(canvas, left, top, scale)
     textLayer?.draw(canvas, left, top, scale)
+    if (items.isNotEmpty()) canvas.withSave {
+      clipRect(imageRect)
+      translate(left.toFloat(), top.toFloat())
+      scale(this@LongScreenshotCropView.scale.toFloat(), this@LongScreenshotCropView.scale.toFloat())
+      drawEditorObjects(items, editorVisible)
+      rasterPreview?.draw(this, editorVisible, items, scale < 1.0, stable = items === committed || items == committed)
+    }
+    if (sceneLayer >= 0) canvas.restoreToCount(sceneLayer)
 
     val first = viewY(cropTop)
     val end = viewY(cropBottom)
@@ -686,6 +801,12 @@ class LongScreenshotCropView @JvmOverloads constructor(
     badges.clear()
     if (onTextTap != null) {
       textBoundary.draw(canvas, imageRect, left, top, scale)
+      return
+    }
+    if (interaction?.isActive == true) {
+      if (interaction.tool != EditorTool.PAN && interaction.pickColor == null) {
+        interaction.drawSelection(canvas, left, top, scale.toFloat(), activeGrip)
+      }
       return
     }
     if (active != null || selectedEdge != Edge.TOP) drawEdge(canvas, first, false, Edge.TOP)
@@ -867,6 +988,8 @@ class LongScreenshotCropView @JvmOverloads constructor(
       endDrag()
       return false
     }
+    val interaction = editorInteraction?.takeIf { it.isActive && onTextTap == null }
+    if (interaction != null && handleEditorTouch(event, interaction)) return true
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
       tappingText = onTextTap != null
       if (tappingText) textBoundary.down(event, left, top, scale)
@@ -941,23 +1064,89 @@ class LongScreenshotCropView @JvmOverloads constructor(
     return true
   }
 
+  private fun editorPoint(x: Float, y: Float) =
+    EditorPoint(((x - left) / scale).toFloat(), ((y - top) / scale).toFloat())
+
+  private fun handleEditorTouch(event: MotionEvent, interaction: EditorInteraction): Boolean {
+    val point = editorPoint(event.x, event.y)
+    val factor = scale.toFloat()
+    scaleDetector.onTouchEvent(event)
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        parent?.requestDisallowInterceptTouchEvent(true)
+        lastX = event.x
+        lastY = event.y
+        editorDown = point
+        editorPointer = interaction.down(point, factor)
+        editorMultitouch = false
+      }
+      MotionEvent.ACTION_POINTER_DOWN -> {
+        editorPointer = false
+        editorMultitouch = true
+        interaction.cancel()
+        trackFocus(event, pan = false)
+      }
+      MotionEvent.ACTION_MOVE -> if (event.pointerCount == 1) {
+        if (editorPointer) {
+          for (i in 0 until event.historySize) if (interaction.tool?.isInk == true) {
+            interaction.move(editorPoint(event.getHistoricalX(i), event.getHistoricalY(i)), factor)
+          }
+          interaction.move(point, factor)
+        } else {
+          panBy(lastX - event.x, lastY - event.y)
+        }
+        lastX = event.x
+        lastY = event.y
+      } else if (!scaleDetector.isInProgress) {
+        trackFocus(event, pan = true)
+      }
+      MotionEvent.ACTION_POINTER_UP -> if (event.pointerCount == 2) {
+        val remaining = 1 - event.actionIndex
+        lastX = event.getX(remaining)
+        lastY = event.getY(remaining)
+      } else {
+        trackFocus(event, pan = false, skip = event.actionIndex)
+      }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        parent?.requestDisallowInterceptTouchEvent(false)
+        if (editorPointer && !editorMultitouch && event.actionMasked == MotionEvent.ACTION_UP) {
+          interaction.up(point, factor, allowColor = point.distance(editorDown) * factor <= touchSlop)
+        } else interaction.cancel()
+        editorPointer = false
+      }
+    }
+    return true
+  }
+
   override fun onHoverEvent(event: MotionEvent): Boolean {
     // Touch exploration delivers a hover at the point inspected, followed by ACTION_CLICK.
     if (onTextTap != null && event.actionMasked != MotionEvent.ACTION_HOVER_EXIT) {
       textCursorX = event.x
       textCursorY = event.y
     }
+    if (editorInteraction?.isActive == true && event.actionMasked != MotionEvent.ACTION_HOVER_EXIT) {
+      editorCursor = editorPoint(event.x, event.y)
+    }
     return super.onHoverEvent(event)
   }
 
   override fun performClick(): Boolean {
     val tap = onTextTap
-    if (tap == null || !isEnabled) return super.performClick()
+    if (!isEnabled) return super.performClick()
+    if (tap == null) {
+      val interaction = editorInteraction?.takeIf { it.isActive } ?: return super.performClick()
+      val point = editorCursor ?: editorPoint(width / 2f, height / 2f)
+      editorCursor = null
+      return interaction.click(point, scale.toFloat()) || super.performClick()
+    }
     super.performClick()
     val x = textCursorX ?: (width / 2f)
     val y = if (textCursorX != null) textCursorY else height / 2f
     textCursorX = null
-    tap((x - left) / scale, (y - top) / scale)
+    val sourcePoint = editorPoint(x, y)
+    if (editorInteraction?.document?.items.orEmpty().none { it.tool.isRegion && it.hit(sourcePoint, 0f) }) {
+      tap((x - left) / scale, (y - top) / scale)
+    }
     return true
   }
 
@@ -1013,6 +1202,14 @@ class LongScreenshotCropView @JvmOverloads constructor(
       action(AccessibilityNodeInfo.ACTION_CLICK, R.string.text_tool_edit_here)
       return
     }
+    editorInteraction?.takeIf { it.isActive }?.let { interaction ->
+      info.stateDescription = interaction.document.selected?.tool?.label ?: interaction.tool?.label
+      if (interaction.tool != EditorTool.PAN) {
+        info.isClickable = true
+        info.addAction(AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "Use tool here"))
+      }
+      return
+    }
     for (item in cutouts) action(slots[item.id], R.string.crop_cutout_range, item.id + 1, item.top, item.bottom)
     if (cutouts.isNotEmpty()) action(R.id.cropWholeScreenshot, R.string.crop_cutout_frame)
     if (cut != null) {
@@ -1060,6 +1257,11 @@ class LongScreenshotCropView @JvmOverloads constructor(
       R.id.cropWholeScreenshot, R.id.cropRemoveCutout, in slots, R.id.cropTop, R.id.cropBottom,
       R.id.cropIncrease, R.id.cropDecrease, R.id.cropReset -> return false
     }
+    if (editorInteraction?.isActive == true) when (action) {
+      AccessibilityNodeInfo.ACTION_CLICK -> return performClick()
+      R.id.cropWholeScreenshot, R.id.cropRemoveCutout, in slots, R.id.cropTop, R.id.cropBottom,
+      R.id.cropIncrease, R.id.cropDecrease, R.id.cropReset -> return false
+    }
     when (action) {
       R.id.cropWhole -> setZoomMode(Zoom.WHOLE)
       R.id.cropFitWidth -> setZoomMode(Zoom.FIT_WIDTH)
@@ -1084,9 +1286,9 @@ class LongScreenshotCropView @JvmOverloads constructor(
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
     if (isEnabled && image != null) {
       val handled = when (keyCode) {
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> onTextTap != null && performClick()
-        KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_NUMPAD_ADD -> onTextTap == null && adjustTrim(1)
-        KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> onTextTap == null && adjustTrim(-1)
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> (onTextTap != null || editorInteraction?.isActive == true) && performClick()
+        KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_NUMPAD_ADD -> onTextTap == null && editorInteraction?.isActive != true && adjustTrim(1)
+        KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> onTextTap == null && editorInteraction?.isActive != true && adjustTrim(-1)
         KeyEvent.KEYCODE_DPAD_LEFT -> panBy(-width * 0.25f, 0f)
         KeyEvent.KEYCODE_DPAD_RIGHT -> panBy(width * 0.25f, 0f)
         KeyEvent.KEYCODE_DPAD_UP -> panBy(0f, -height * 0.25f)

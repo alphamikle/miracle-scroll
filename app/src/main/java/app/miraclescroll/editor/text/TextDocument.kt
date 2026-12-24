@@ -38,6 +38,7 @@ internal class TextDocument {
 
   private val history = mutableListOf(emptyList<TextEdit>())
   private var position = 0
+  var onCommit: ((Int) -> Unit)? = null
   val edits: List<TextEdit> get() = history[position]
   val canUndo get() = position > 0
   val canRedo get() = position < history.lastIndex
@@ -92,6 +93,7 @@ internal class TextDocument {
       }
     }
     position = history.lastIndex
+    onCommit?.invoke(position)
     return true
   }
 

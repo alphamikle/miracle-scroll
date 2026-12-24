@@ -50,10 +50,10 @@ struct TextArea {
 
 extension EditorFrame {
     func textLimit(at point: CGPoint) -> CGRect? {
-        guard point.x >= 0, point.x < CGFloat(image.width),
+        guard point.x >= 0, point.x < CGFloat(width),
               let rows = plan.keptRows.first(where: {
                   CGFloat($0.top) <= point.y && point.y < CGFloat($0.bottom)
               }) else { return nil }
-        return CGRect(x: 0, y: Int(rows.top), width: image.width, height: Int(rows.height))
+        return CGRect(x: 0, y: Int(rows.top), width: width, height: Int(rows.height))
     }
 }

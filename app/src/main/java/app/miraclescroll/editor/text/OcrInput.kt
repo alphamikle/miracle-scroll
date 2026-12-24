@@ -22,6 +22,16 @@ private val detectorChannels = arrayOf(
 )
 private val lineChannels = Array(3) { channel(0.5f, 0.5f) }
 
+/** Maps recognizer columns back to the crop that produced the line tensor. */
+internal data class OcrLineGeometry(
+  val crop: Rect,
+  val resizedWidth: Int,
+  val stride: Int,
+  val height: Int
+)
+
+internal data class OcrLineTensor(val tensor: OnnxTensor, val geometry: OcrLineGeometry)
+
 /** A single crop owns one direct input buffer. Each tensor is consumed and
  * closed before the next line can overwrite it.
  */
@@ -40,7 +50,7 @@ internal class OcrInput(private val source: Bitmap) {
     detWidth, detHeight, detWidth, detectorChannels
   )
 
-  fun line(environment: OrtEnvironment, ink: Rect): OnnxTensor {
+  fun line(environment: OrtEnvironment, ink: Rect): OcrLineTensor {
     // Only the recognizer sees a margin. The editor gets native ink bounds.
     val margin = maxOf(1, (ink.height() * 0.16f).roundToInt())
     val crop = Rect(
@@ -49,7 +59,11 @@ internal class OcrInput(private val source: Bitmap) {
     )
     val width = ceil(LINE_HEIGHT.toDouble() * crop.width() / crop.height()).toInt()
       .coerceIn(1, MAX_LINE_WIDTH)
-    return tensor(environment, crop, width, LINE_HEIGHT, maxOf(320, width), lineChannels)
+    val stride = maxOf(320, width)
+    return OcrLineTensor(
+      tensor(environment, crop, width, LINE_HEIGHT, stride, lineChannels),
+      OcrLineGeometry(crop, width, stride, LINE_HEIGHT)
+    )
   }
 
   private fun tensor(

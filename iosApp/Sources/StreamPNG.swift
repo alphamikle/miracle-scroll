@@ -167,9 +167,9 @@ private enum RasterFallback: Error { case needsAlpha }
 private struct ImportRaster {
     let source: RasterSource
     let width, height: Int
-    let bands: Watermarks.Bands
+    let bands: Watermarks.Bands?
     private var scanlines = Data()
-    var outputHeight: Int { bands.above + height + bands.below }
+    var outputHeight: Int { (bands?.above ?? 0) + height + (bands?.below ?? 0) }
     var stripHeight: Int { (1 << 20) / width }
     var tiled: Bool {
         if case .screenshot = source { return false }
@@ -179,13 +179,17 @@ private struct ImportRaster {
     // Show roughly six portrait screens instead of shrinking a long scroll to a sliver.
     var previewHeight: Int { tiled ? min(outputHeight, width * 12) : outputHeight }
 
-    init(_ raw: URL, width: Int, height: Int, access: AccessPolicy) throws {
+    init(_ raw: URL, width: Int, height: Int, access: AccessPolicy, includeWatermark: Bool = true) throws {
         guard width > 0, width <= 1 << 20, height > 0, height <= Int32.max else { throw ImportIssue.tooLarge }
         self.width = width
         self.height = height
         let file = try FileHandle(forReadingFrom: raw)
         source = .recording(file)
-        bands = try Watermarks.Bands(width: width, profile: Watermarks.profile(for: access))
+        if includeWatermark {
+            bands = try Watermarks.Bands(width: width, profile: Watermarks.profile(for: access))
+        } else {
+            bands = nil
+        }
         guard outputHeight <= Int32.max else { throw ImportIssue.tooLarge }
         guard try file.seekToEnd() == UInt64(width * height * 4) else { throw CocoaError(.fileReadCorruptFile) }
     }
@@ -243,12 +247,15 @@ private struct ImportRaster {
         let bitmap = try MediaCanvas.bitmap(width: width, height: rows.count)
         defer { withExtendedLifetime(bitmap) {} }
         guard let data = bitmap.data else { throw Watermarks.Failure.drawing }
-        let content = rows.clamped(to: bands.above..<(bands.above + height))
+        let above = bands?.above ?? 0
+        let content = rows.clamped(to: above..<(above + height))
         if !content.isEmpty {
-            let source = (content.lowerBound - bands.above)..<(content.upperBound - bands.above)
+            let source = (content.lowerBound - above)..<(content.upperBound - above)
             try read(source, into: data + (content.lowerBound - rows.lowerBound) * width * 4)
         }
-        try bands.draw(in: bitmap, start: rows.lowerBound, imageHeight: height, edge: edge)
+        if let bands {
+            try bands.draw(in: bitmap, start: rows.lowerBound, imageHeight: height, edge: edge)
+        }
 
         if rows.lowerBound < previewHeight {
             let end = min(rows.upperBound, previewHeight)
@@ -296,9 +303,11 @@ extension LocalLibrary {
     }
 
     static func stageRecording(_ raw: URL, width: Int, height: Int, access: AccessPolicy,
-                               in directory: URL = folder, progress: (Double) -> Void) throws -> Pending {
+                               in directory: URL = folder, includeWatermark: Bool = true,
+                               progress: (Double) -> Void) throws -> Pending {
         try Task.checkCancellation()
-        var raster = try ImportRaster(raw, width: width, height: height, access: access)
+        var raster = try ImportRaster(raw, width: width, height: height, access: access,
+                                      includeWatermark: includeWatermark)
         return try stageRaster(&raster, in: directory, progress: progress)
     }
 

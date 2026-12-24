@@ -7,10 +7,8 @@ struct CaptureDetail: View {
     let created: (Capture) -> Void
     let deleted: () -> Void
     @EnvironmentObject private var store: PremiumStore
-    @State private var image: CGImage?
-    @State private var document: TileDocument?
-    @State private var player: AVPlayer?
-    @State private var editing = false
+    @State private var loaded: LoadedDetail?
+    @State private var editor: EditorPresentation?
     @State private var makingVideo = false
     @State private var premium = false
     @State private var editorPremium = false
@@ -19,13 +17,54 @@ struct CaptureDetail: View {
     @State private var confirming = false
     @State private var issue: String?
 
+    private struct LoadedDetail {
+        enum Media {
+            case image(CGImage)
+            case tiles(TileDocument)
+            case video(AVPlayer)
+        }
+
+        let url: URL
+        let media: Media
+    }
+
+    private var currentMedia: LoadedDetail.Media? {
+        guard let loaded, loaded.url == item.url else { return nil }
+        return loaded.media
+    }
+
+    private var image: CGImage? {
+        guard case let .image(image)? = currentMedia else { return nil }
+        return image
+    }
+
+    private var document: TileDocument? {
+        guard case let .tiles(document)? = currentMedia, document.folder == LocalLibrary.tiles(item.url) else { return nil }
+        return document
+    }
+
+    private var player: AVPlayer? {
+        guard case let .video(player)? = currentMedia else { return nil }
+        return player
+    }
+
+    private struct EditorPresentation: Identifiable {
+        enum Source {
+            case image(CGImage)
+            case tiled(TileDocument)
+        }
+
+        let id = UUID()
+        let source: Source
+    }
+
     var body: some View {
         Group {
             if let image {
                 ZoomImage(image: image)
                     .accessibilityLabel("Screenshot, \(image.width) by \(image.height) pixels")
             } else if let document {
-                TileViewer(document: document).id(item.url)
+                TileViewer(document: document).id(document.folder)
                     .accessibilityLabel("Screenshot, \(document.width) by \(document.height) pixels")
             } else if let player {
                 VideoPlayer(player: player)
@@ -47,7 +86,9 @@ struct CaptureDetail: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if image != nil { Button("Edit") { editing = true } }
+                if image != nil || document != nil {
+                    Button("Edit", action: showEditor)
+                }
                 Menu {
                     if image != nil {
                         Button("Make Scrolling Video", systemImage: "film") {
@@ -83,27 +124,40 @@ struct CaptureDetail: View {
             }
         }
         .task(id: item.url) {
-            document = nil
-            image = nil
-            player = nil
-            if item.isVideo { player = AVPlayer(url: item.url) }
-            else {
-                do {
-                    document = try TileDocument(item.url)
-                    if document == nil { image = try LocalLibrary.load(item.url) }
-                }
-                catch { issue = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            let url = item.url
+            if case let .video(previous)? = loaded?.media { previous.pause() }
+            loaded = nil
+            do {
+                let media: LoadedDetail.Media
+                if item.isVideo { media = .video(AVPlayer(url: url)) }
+                else if let document = try TileDocument(url) { media = .tiles(document) }
+                else { media = .image(try LocalLibrary.load(url)) }
+                try Task.checkCancellation()
+                loaded = LoadedDetail(url: url, media: media)
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { issue = error.localizedDescription }
             }
         }
         .onDisappear { player?.pause() }
         .sheet(isPresented: $premium) { PremiumSheet() }
-        .fullScreenCover(isPresented: $editing) {
-            if let image {
-                ImageEditor(image: (try? LocalLibrary.load(LocalLibrary.original(item))) ?? image,
-                            access: store.access, onSave: edit, onCancel: { editing = false },
-                            onPremium: { editorPremium = true })
-                    .sheet(isPresented: $editorPremium) { PremiumSheet() }
+        .fullScreenCover(item: $editor) { presentation in
+            Group {
+                switch presentation.source {
+                case let .image(image):
+                    ImageEditor(image: (try? LocalLibrary.load(LocalLibrary.original(item))) ?? image,
+                                access: store.access, onSave: { try await edit($0, editorID: presentation.id) },
+                                onCancel: { closeEditor(presentation.id) }, onPremium: { editorPremium = true })
+                case let .tiled(document):
+                    TiledImageEditor(document: document,
+                                     onStage: { pending, premiumAtSave in
+                                         try editTiles(pending, editorID: presentation.id, premiumAtSave: premiumAtSave)
+                                     },
+                                     onCancel: { closeEditor(presentation.id) }, onPremium: { editorPremium = true })
+                }
             }
+            .sheet(isPresented: $editorPremium) { PremiumSheet() }
         }
         .fullScreenCover(isPresented: $makingVideo) {
             if let image, store.access.canExportVideo {
@@ -114,8 +168,8 @@ struct CaptureDetail: View {
             }
         }
         .onChange(of: store.isPremium) { _, active in
-            if !active && (editing || makingVideo) {
-                editing = false
+            if !active && (editor != nil || makingVideo) {
+                editor = nil
                 makingVideo = false
                 issue = LibraryIssue.changed.localizedDescription
             }
@@ -141,12 +195,65 @@ struct CaptureDetail: View {
         }
     }
 
-    private func edit(_ edited: CGImage) async throws {
+    private func showEditor() {
+        if let document {
+            editor = EditorPresentation(source: .tiled(document))
+        } else if let image {
+            editor = EditorPresentation(source: .image(image))
+        }
+    }
+
+    private func closeEditor(_ id: UUID) {
+        if editor?.id == id { editor = nil }
+    }
+
+    private func editTiles(_ pending: LocalLibrary.Pending, editorID: UUID, premiumAtSave: Bool) throws {
+        let item = try pending.publish { editor?.id == editorID && store.isPremium == premiumAtSave }
+        closeEditor(editorID)
+        created(item)
+    }
+
+    private func edit(_ edited: CGImage, editorID: UUID) async throws {
         let unlocked = store.isPremium
         let pending = try await LocalLibrary.stage(edited, access: store.access)
-        let item = try pending.publish { store.isPremium == unlocked }
-        editing = false
+        let item = try pending.publish { editor?.id == editorID && store.isPremium == unlocked }
+        closeEditor(editorID)
         created(item)
+    }
+
+}
+
+private struct TiledImageEditor: View {
+    let document: TileDocument
+    let onStage: @MainActor (LocalLibrary.Pending, Bool) throws -> Void
+    let onCancel: () -> Void
+    let onPremium: () -> Void
+    @EnvironmentObject private var store: PremiumStore
+    @State private var overview: CGImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let overview {
+                ImageEditor(document: document, overview: overview, access: store.access,
+                            onStage: onStage, onCancel: onCancel, onPremium: onPremium)
+            } else if failed {
+                ContentUnavailableView {
+                    Label("Couldn’t open the editor", systemImage: "photo.badge.exclamationmark")
+                } actions: {
+                    Button("Close", action: onCancel)
+                }
+            } else { ProgressView("Opening editor…") }
+        }
+        .task {
+            do {
+                overview = try await Self.loadOverview(document.folder.appendingPathComponent("overview.png"))
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+
+    private nonisolated static func loadOverview(_ url: URL) async throws -> CGImage {
+        try LocalLibrary.load(url)
     }
 }
 
@@ -208,7 +315,7 @@ private struct ZoomImage: UIViewRepresentable {
 
 /// The shareable PNG is never decoded by the tall viewer. Only strips near
 /// the viewport are resident, and work queued by a fling is cancellable.
-struct TileDocument {
+struct TileDocument: Sendable {
     let folder: URL
     let width: Int
     let height: Int
@@ -236,6 +343,10 @@ private struct TileViewer: UIViewRepresentable {
     let document: TileDocument
     func makeUIView(context: Context) -> Viewer { Viewer(document) }
     func updateUIView(_ view: Viewer, context: Context) {}
+
+    static func dismantleUIView(_ view: Viewer, coordinator: ()) {
+        view.removeTiles()
+    }
 
     private actor Loader {
         func read(_ file: URL, limit: Int) throws -> CGImage? {
@@ -273,6 +384,15 @@ private struct TileViewer: UIViewRepresentable {
         }
         required init?(coder: NSCoder) { fatalError() }
 
+        func removeTiles() {
+            page.isHidden = true
+            for tile in active.values {
+                tile.work.cancel()
+                tile.image.removeFromSuperview()
+            }
+            active.removeAll()
+        }
+
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { page }
 
         @objc private func toggle(_ gesture: UITapGestureRecognizer) {
@@ -288,7 +408,7 @@ private struct TileViewer: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            guard bounds.width > 0, bounds.height > 0 else { return }
+            guard !page.isHidden, bounds.width > 0, bounds.height > 0 else { return }
             if previousWidth != bounds.width {
                 previousWidth = bounds.width
                 let row = max(0, contentOffset.y / zoomScale)

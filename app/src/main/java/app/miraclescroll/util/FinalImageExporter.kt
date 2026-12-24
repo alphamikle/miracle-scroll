@@ -15,6 +15,7 @@ import app.miraclescroll.R
 import app.miraclescroll.importflow.ImportRestricted
 import kotlinx.coroutines.CancellationException
 import java.io.File
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,11 +73,36 @@ object FinalImageExporter {
     }
   }
 
+  /** Publishes a fresh PNG without materializing the rendered screenshot as one bitmap. */
+  internal fun exportPng(
+    context: Context, width: Int, height: Int, topInset: Int, checkActive: () -> Unit,
+    encode: (OutputStream) -> Unit
+  ): Result = if (PermissionManager.hasStoragePermission(context)) {
+    ImageSaver.publishPng(context, width, height, {}, checkActive) { output ->
+      encode(output)
+      true
+    }?.let { Result.Saved(it, topInset) }
+      ?: Result.Error(context.captureLanguage().getString(R.string.export_write_failed))
+  } else if (sharePng(context, checkActive, chooseFormat = false) { output ->
+    encode(output)
+    true
+  }) {
+    Result.Shared
+  } else {
+    Result.Error(context.captureLanguage().getString(R.string.export_share_failed))
+  }
+
   internal fun shareOptions(context: Context, bitmap: Bitmap, checkActive: () -> Unit): Result =
     if (shareBitmap(context, bitmap, checkActive, chooseFormat = true)) Result.Shared
     else Result.Error(context.captureLanguage().getString(R.string.export_share_failed))
 
-  private fun shareBitmap(context: Context, bitmap: Bitmap, checkActive: () -> Unit, chooseFormat: Boolean = false): Boolean {
+  private fun shareBitmap(
+    context: Context, bitmap: Bitmap, checkActive: () -> Unit, chooseFormat: Boolean = false
+  ): Boolean = sharePng(context, checkActive, chooseFormat) { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+
+  private fun sharePng(
+    context: Context, checkActive: () -> Unit, chooseFormat: Boolean, encode: (OutputStream) -> Boolean
+  ): Boolean {
     return try {
       checkActive()
       val dir = File(context.cacheDir, "shared").apply { if (!exists()) mkdirs() }
@@ -84,7 +110,7 @@ object FinalImageExporter {
       val outFile = File.createTempFile("miracle_scroll_${timestamp}_", ".png", dir)
       var shared = false
       try {
-        val encoded = outFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val encoded = outFile.outputStream().use(encode)
         if (!encoded) return false
         checkActive()
 
@@ -117,7 +143,7 @@ object FinalImageExporter {
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "shareBitmap failed", e)
+      Log.e(TAG, "Could not share PNG", e)
       false
     }
   }

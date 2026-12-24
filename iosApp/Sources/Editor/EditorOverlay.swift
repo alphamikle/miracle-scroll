@@ -4,9 +4,16 @@ final class EditorOverlay: UIView {
     var document: EditorFrame?
     var imageRect = CGRect.zero
     var selection: CGRect?
+    var sourceTiles: [EditorViewportTile: CGImage] = [:]
+    var effectTiles: [EditorViewportTile: CGImage] = [:]
+    var draft: [CanvasObject]?
+    var selected: UUID?
+    var showSelection = false
+    var eraser: (point: CGPoint, width: CGFloat)?
+
     var loupe: (point: CGPoint, row: Int32, locked: Bool)?
 
-    private var scale: CGFloat { imageRect.width / CGFloat(document?.image.width ?? 1) }
+    private var scale: CGFloat { imageRect.width / CGFloat(document?.width ?? 1) }
 
     private func y(_ row: Int32) -> CGFloat {
         imageRect.minY + CGFloat(row) * scale
@@ -42,7 +49,7 @@ final class EditorOverlay: UIView {
     }
 
     func grip(at point: CGPoint) -> EditorGrip? {
-        guard let frame = document, frame.tool != .text else { return nil }
+        guard let frame = document, frame.tool != .text, frame.tool != .objects else { return nil }
         for grip in [EditorGrip.top, .bottom, .move] {
             if grip == .move && frame.selected == nil { continue }
             let center = handle(grip, frame)
@@ -56,9 +63,39 @@ final class EditorOverlay: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let frame = document, scale > 0, let context = UIGraphicsGetCurrentContext() else { return }
-        drawImage(frame.image, in: imageRect, clip: bounds)
+        if frame.tile == nil {
+            drawImage(frame.image, in: imageRect, clip: bounds)
+        } else {
+            UIImage(cgImage: frame.image).draw(in: imageRect)
+            for (tile, pixels) in sourceTiles {
+                UIImage(cgImage: pixels).draw(in: project(tile.rect))
+            }
+        }
+        let visible = bounds.intersection(imageRect).offsetBy(dx: -imageRect.minX, dy: -imageRect.minY)
+            .applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+        context.saveGState()
+        context.clip(to: imageRect)
+        context.translateBy(x: imageRect.minX, y: imageRect.minY)
+        context.scaleBy(x: scale, y: scale)
+        for patch in frame.patches where visible.intersects(patch.rect) {
+            context.sourceImage(patch.image, into: patch.rect, mode: .copy)
+        }
+        let items = (draft ?? frame.objects).filter { $0.visualBounds.intersects(visible) }
+        for item in items where !item.tool.isRegion { context.canvasObject(item) }
+        let filters = items.filter { $0.tool.isRegion && $0.tool != .cover }
+        for item in filters { context.canvasCover(item, tint: 0xff242b38) }
+        if draft == nil, !filters.isEmpty, !effectTiles.isEmpty {
+            context.saveGState()
+            context.setShouldAntialias(false)
+            for item in filters { context.addPath(item.sourcePath) }
+            context.clip()
+            for (tile, pixels) in effectTiles { context.sourceImage(pixels, into: tile.rect, mode: .copy) }
+            context.restoreGState()
+        }
+        for item in items where item.tool == .cover { context.canvasCover(item) }
+        context.restoreGState()
         context.setFillColor(UIColor.black.withAlphaComponent(0.58).cgColor)
-        for mask in [band(0, frame.top), band(frame.bottom, Int32(frame.image.height))] {
+        for mask in [band(0, frame.top), band(frame.bottom, Int32(frame.height))] {
             let visible = mask.intersection(bounds)
             if !visible.isEmpty { context.fill(visible) }
         }
@@ -105,6 +142,21 @@ final class EditorOverlay: UIView {
             return
         }
 
+        if frame.tool == .objects {
+            if showSelection, let item = (draft ?? frame.objects).first(where: { $0.id == selected }) {
+                drawSelection(item, in: context)
+            }
+            if let eraser {
+                let diameter = max(12, eraser.width * scale)
+                let point = project(CGRect(origin: eraser.point, size: .zero)).origin
+                context.setStrokeColor(tintColor.cgColor)
+                context.setLineWidth(2)
+                context.strokeEllipse(in: CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2,
+                                                width: diameter, height: diameter))
+            }
+            return
+        }
+
         let color: UIColor = frame.selected == nil ? .systemTeal : .systemOrange
         for grip in [EditorGrip.top, .bottom, .move] {
             if grip == .move && frame.selected == nil { continue }
@@ -126,7 +178,54 @@ final class EditorOverlay: UIView {
                 icon.draw(at: CGPoint(x: center.x - icon.size.width / 2, y: center.y - icon.size.height / 2))
             }
         }
-        if let loupe { drawLoupe(frame.image, at: loupe.point, row: loupe.row, locked: loupe.locked, in: context) }
+        if let loupe, frame.tile == nil, frame.objects.allSatisfy({ !$0.tool.isRegion }) {
+            drawLoupe(frame.image, at: loupe.point, row: loupe.row, locked: loupe.locked, in: context)
+        }
+    }
+
+    func handles(_ item: CanvasObject) -> (resize: CGPoint, rotate: CGPoint) {
+        let resize = CGPoint(x: item.originalSize.width, y: item.originalSize.height).applying(item.transform)
+        let mid = CGPoint(x: item.originalSize.width / 2, y: 0).applying(item.transform)
+        let radius = 30 / max(0.00001, scale)
+        return (resize, CGPoint(x: mid.x + sin(item.angle) * radius, y: mid.y - cos(item.angle) * radius))
+    }
+
+    private func project(_ rect: CGRect) -> CGRect {
+        rect.applying(CGAffineTransform(scaleX: scale, y: scale)).offsetBy(dx: imageRect.minX, dy: imageRect.minY)
+    }
+
+    private func drawSelection(_ item: CanvasObject, in context: CGContext) {
+        var projection = CGAffineTransform(scaleX: scale, y: scale)
+        projection.tx = imageRect.minX
+        projection.ty = imageRect.minY
+        guard let outline = item.sourcePath.copy(using: &projection) else { return }
+        context.saveGState()
+        context.setStrokeColor(UIColor.white.cgColor)
+        context.setLineWidth(4)
+        context.addPath(outline)
+        context.strokePath()
+        context.setStrokeColor(tintColor.cgColor)
+        context.setLineWidth(2)
+        context.addPath(outline)
+        context.strokePath()
+        let points = handles(item)
+        let mid = CGPoint(x: item.originalSize.width / 2, y: 0).applying(item.transform).applying(projection)
+        context.move(to: mid)
+        context.addLine(to: points.rotate.applying(projection))
+        context.strokePath()
+        for (p, square) in [(points.resize, true), (points.rotate, false)] {
+            let point = p.applying(projection)
+            let handle = CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12)
+            context.setFillColor(UIColor.white.cgColor)
+            if square {
+                context.fill(handle)
+                context.stroke(handle)
+            } else {
+                context.fillEllipse(in: handle)
+                context.strokeEllipse(in: handle)
+            }
+        }
+        context.restoreGState()
     }
 
     private func drawImage(_ image: CGImage, in target: CGRect, clip: CGRect) {

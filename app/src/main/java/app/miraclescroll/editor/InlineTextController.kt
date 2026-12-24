@@ -52,7 +52,9 @@ internal class InlineTextController(
   private val activity: EditorActivity,
   private val crop: LongScreenshotCropView,
   private val session: CropEditorSession,
-  private val notice: EditorPremiumNotice
+  private val notice: EditorPremiumNotice,
+  private val onModeChanged: () -> Unit = {},
+  private val stepEditorHistory: (Boolean) -> Boolean
 ) {
   private val document = session.document
   private val state = session.textState
@@ -238,6 +240,7 @@ internal class InlineTextController(
     }
     actions.isVisible = active
     cropTools.isVisible = !active
+    val modeChanged = (crop.onTextTap != null) != active
     crop.onTextTap = if (active) ::tap else null
     layer.highlightEdits = active
     editor.isEnabled = active
@@ -256,6 +259,7 @@ internal class InlineTextController(
       state.draft?.let { open(it) } ?: state.target?.let { select(it) }
     }
     crop.invalidate()
+    if (modeChanged) onModeChanged()
   }
 
   private fun leaveTool() {
@@ -267,7 +271,7 @@ internal class InlineTextController(
   private fun changeHistory(undoing: Boolean) {
     if (!ready || state.draft != null) return
     cancelLookup()
-    if (undoing) document.undo() else document.redo()
+    stepEditorHistory(undoing)
     crop.invalidate()
     refreshActions()
   }
@@ -495,6 +499,8 @@ internal class InlineTextController(
     bar.isVisible = editor.template == null || available >= minimum
   }
 
+  fun historyChanged() = refreshActions()
+
   private fun refreshActions() {
     val editing = state.draft != null
     val target = state.target
@@ -506,8 +512,8 @@ internal class InlineTextController(
     confirm.isVisible = target != null && !loading
     undo.isVisible = !editing && target == null
     redo.isVisible = !editing && target == null
-    undo.isEnabled = document.canUndo && !loading
-    redo.isEnabled = document.canRedo && !loading
+    undo.isEnabled = session.history.canUndo && !loading
+    redo.isEnabled = session.history.canRedo && !loading
     undo.alpha = if (undo.isEnabled) 1f else .38f
     redo.alpha = if (redo.isEnabled) 1f else .38f
     done.isVisible = editing
